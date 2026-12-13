@@ -1,13 +1,11 @@
-import platform
-import shutil
-from pathlib import Path
-
+﻿from pathlib import Path
 import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-
+from rich.text import Text
 from codeguard import __version__
+from codeguard.core.context import (ContextError,inspect_context,)
 
 
 app = typer.Typer(
@@ -57,6 +55,15 @@ def doctor():
 
     show_banner()
 
+    try:
+        context = inspect_context(Path.cwd())
+
+    except ContextError as exc:
+        console.print(
+            safe_text(f"Context inspection failed: {exc}"), style="red"
+        )
+        raise typer.Exit(code=1) from exc
+
     table = Table(
         title="Development Environment",
         border_style="cyan",
@@ -68,51 +75,114 @@ def doctor():
 
     table.add_row(
         "Operating System",
-        platform.system(),
+        safe_text(context.os),
         "[green]Detected[/green]",
     )
 
     table.add_row(
         "OS Version",
-        platform.release(),
+        safe_text(context.os_version),
         "[green]Detected[/green]",
     )
 
     table.add_row(
         "Python",
-        platform.python_version(),
+        safe_text(context.python_version),
         "[green]Available[/green]",
     )
 
     table.add_row(
         "Architecture",
-        platform.machine(),
+        safe_text(context.architecture),
         "[green]Detected[/green]",
     )
 
     table.add_row(
         "Project Directory",
-        str(Path.cwd()),
+        safe_text(context.canonical_root),
         "[green]Detected[/green]",
     )
 
-    for tool in ["git", "docker", "node", "npm"]:
-        tool_path = shutil.which(tool)
+    table.add_row(
+        "Project ID",
+        safe_text(context.project_id),
+        "[green]Generated[/green]",
+    )
 
-        if tool_path:
-            table.add_row(
-                tool,
-                tool_path,
-                "[green]Available[/green]",
-            )
-        else:
-            table.add_row(
-                tool,
-                "Not found",
-                "[yellow]Unavailable[/yellow]",
-            )
+    table.add_row(
+        "Shell",
+        safe_text(context.shell),
+        (
+            "[yellow]Unverified[/yellow]"
+            if context.shell == "unknown"
+            else "[green]Detected[/green]"
+        ),
+    )
+
+    table.add_row(
+        "Project Language",
+        safe_text(context.language),
+        (
+            "[yellow]Unknown[/yellow]"
+            if context.language == "unknown"
+            else "[green]Inferred[/green]"
+        ),
+    )
+
+    table.add_row(
+        "Project Manifests",
+        safe_text(", ".join(context.manifests) or "None"),
+        (
+            "[green]Detected[/green]"
+            if context.manifests
+            else "[yellow]Not detected[/yellow]"
+        ),
+    )
+
+    table.add_row(
+        "Git Repository",
+        safe_text(context.git.repository_status),
+        (
+            "[green]Marker detected[/green]"
+            if context.git.repository_status == "detected"
+            else "[yellow]Unverified[/yellow]"
+        ),
+    )
+
+    table.add_row(
+        "Git Branch",
+        safe_text(context.git.branch or "Unknown"),
+        "[yellow]Unverified[/yellow]",
+    )
+
+    table.add_row(
+        "Git Working Tree",
+        "Unknown",
+        "[yellow]Unverified[/yellow]",
+    )
+
+    for tool in context.available_tools:
+        table.add_row(
+            tool.name,
+            safe_text(tool.path or "Not found"),
+            (
+                "[green]Available[/green]"
+                if tool.available
+                else "[yellow]Unavailable[/yellow]"
+            ),
+        )
 
     console.print(table)
+
+    console.print(
+        "\n[yellow]Tool discovery does not establish "
+        "executable trust.[/yellow]"
+    )
+
+    console.print(
+        "[yellow]Arbitrary project execution remains "
+        "disabled.[/yellow]"
+    )
 
 
 @app.command()
@@ -149,6 +219,16 @@ def init():
 
     console.print(f"Project: {project_path}")
     console.print(f"Configuration: {config_path}")
+
+def safe_text(value: str) -> Text:
+    """Render untrusted metadata without control characters."""
+
+    sanitized = "".join(
+        char if char.isprintable() else repr(char)[1:-1]
+        for char in value
+    )
+
+    return Text(sanitized)
 
 
 if __name__ == "__main__":
