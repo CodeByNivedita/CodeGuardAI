@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "policy_version": "1.0.0",
+  "default_decision": "DENY",
+  "allowed_operations": [
+    "git_status",
+    "current_branch"
+  ],
+  "trusted_roots": [],
+  "trusted_git_executable": null,
+  "trusted_git_sha256": null,
+  "permit_ttl_seconds": 30
+}
