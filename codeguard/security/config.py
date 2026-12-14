@@ -51,6 +51,10 @@ class SafetyConfig(StrictModel):
         ge=1,
         le=60,
     )
+    trusted_git_dependencies_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -281,6 +285,10 @@ def compute_policy_hash(
     validated = validate_policy_config(config)
 
     payload = validated.model_dump(mode="json")
+
+        # Preserve existing policy hashes for legacy configurations.
+    if payload["trusted_git_dependencies_sha256"] is None:
+        del payload["trusted_git_dependencies_sha256"]
 
     payload["allowed_operations"] = sorted(
         payload["allowed_operations"]
