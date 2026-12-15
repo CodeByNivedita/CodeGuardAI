@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
 from codeguard.core.orchestrator import Orchestrator, Outcome
+from codeguard.modules.agent_core import run_agent
 from codeguard.llm import Settings
 from codeguard.modules.command_guard import CommandGuard
 
@@ -26,7 +27,7 @@ TEMPLATES = {"status": ("git", "status"), "branch": ("git", "branch", "--show-cu
 
 class Turn(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    mode: Literal["ask", "do", "status", "branch", "clear"]
+    mode: Literal["ask", "do", "status", "branch", "clear", "agent"]
     text: str = Field(max_length=1800, default="")
     cloud: bool = False
     chat: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -154,6 +155,15 @@ def create_app(controller, key, guard=None):
                 task.cancel()
                 return False
 
+        def activity(phase, detail, done, total):
+            frame = dict(activity=phase, detail=detail, done=done, total=total)
+            future = asyncio.run_coroutine_threadsafe(ws.send_json(frame), loop)
+            try:
+                future.result(timeout=3)
+            except Exception:
+                future.cancel()
+                raise
+
         def process(req):
             if not busy.acquire(blocking=False):
                 return Outcome("CONFLICT", reason="Another request is active.")
@@ -161,6 +171,8 @@ def create_app(controller, key, guard=None):
                 if req.mode == "clear":
                     conversations.pop(req.chat, None)
                     return Outcome("SUCCESS", reason="Conversation cleared.")
+                if req.mode == "agent":
+                    return run_agent(req.text, controller, confirm=confirm, emit=activity)
                 if req.mode in TEMPLATES:
                     argv = TEMPLATES[req.mode]
 

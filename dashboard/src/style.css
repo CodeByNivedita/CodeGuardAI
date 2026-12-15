@@ -567,3 +567,31 @@ pre.answered {
 .consent input {
   flex: none;
 }
+
+.agent {
+  margin: 12px 0;
+  border-left: 2px solid var(--mint);
+  padding: 4px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.agent progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 8px 0;
+  accent-color: var(--mint);
+}
+.agent div {
+  display: grid;
+  grid-template-columns: 65px 1fr;
+  padding-block: 3px;
+}
+.agent b, .agent button {
+  color: var(--mint);
+}
+.agent button {
+  display: block;
+  margin-top: 8px;
+  text-decoration: underline;
+}

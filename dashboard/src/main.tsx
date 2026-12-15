@@ -137,7 +137,11 @@ function Terrain() {
     </svg>
   );
 }
+type ActivityFrame = { activity: string; detail: string; done: number; total: number };
+
 function App() {
+  const [timeline, updateTimeline] = useState<ActivityFrame[]>([]);
+  const progress = timeline.at(-1);
   const [data, set] = useState<State>(),
     [err, error] = useState(""),
     [page, go] = useState(0),
@@ -204,11 +208,13 @@ function App() {
     if (socket.current || err) return;
     const fixed = ["status", "branch"].includes(action);
     const clearing = action === "clear";
-    if (!clearing && !fixed && (!prompt.trim() || !cloud || !data?.cloud))
+    const agent = action === "agent";
+    if (!clearing && !fixed && (!prompt.trim() || (!agent && (!cloud || !data?.cloud))))
       return;
     const ws = new WebSocket("ws://" + location.host + "/turn");
     socket.current = ws;
     wait(true);
+    updateTimeline([]);
     const append = (line: string) => log((old) => [...old.slice(-19), line]);
     if (!clearing)
       append(
@@ -217,7 +223,7 @@ function App() {
             ? templates[Number(action === "branch")]
             : action === "ask"
               ? "Ask · waiting for developer advice"
-              : "Do · Git request"),
+              : agent ? "Agent · local plan" : "Do · Git request"),
       );
     let received = false;
     ws.onopen = () => {
@@ -228,12 +234,16 @@ function App() {
           text: fixed || clearing ? "" : prompt.trim(),
           chat: action === "ask" || clearing ? chat.current : undefined,
           share_history: action === "ask" && cloud,
-          cloud: !fixed && cloud,
+          cloud: !agent && !fixed && cloud,
         }),
       );
     };
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
+      if (agent && msg.activity) {
+        updateTimeline((items) => [...items, msg]);
+        return;
+      }
       if (msg.preview) {
         review(msg);
         return;
@@ -253,6 +263,10 @@ function App() {
             "\n\nCodeGuard · Advice only\n" +
             msg.stdout,
         ]);
+        return;
+      }
+      if (agent) {
+        append("Agent report · " + msg.status + "\n" + msg.reason);
         return;
       }
       if (msg.status === "BUDGET_EXHAUSTED") {
@@ -475,6 +489,20 @@ function App() {
                     : "Ask about programming, debugging or GitHub.\nDo supports Git status and current branch only."}
                   {busy ? "\n  Waiting for response…" : ""}
                 </pre>
+                {mode === "agent" && (
+                  <section className="agent" aria-label="Agent activity" aria-live="polite">
+                    <strong>Agent activity · {progress ? progress.done + "/" + progress.total + " verified" : "Local planning"}</strong>
+                    {progress && <progress value={progress.done} max={progress.total} />}
+                    {timeline.map((item, i) => (
+                      <div key={i}><b>{item.activity}</b><span>{item.detail}</span></div>
+                    ))}
+                    {!busy && (
+                      <button type="button" onClick={() => write("If on feature/agent-core, check git status")}>
+                        Try a conditional check
+                      </button>
+                    )}
+                  </section>
+                )}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -492,6 +520,7 @@ function App() {
                   >
                     <option value="ask">Ask</option>
                     <option value="do">Do</option>
+                    <option value="agent">Agent</option>
                   </select>
                   <textarea
                     rows={2}
@@ -511,7 +540,7 @@ function App() {
                     placeholder={
                       mode === "ask"
                         ? "GitHub mein repo kaise banaye?"
-                        : "Mera Git status dikhao"
+                        : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
                     }
                     value={prompt}
                     onChange={(e) => write(e.target.value)}
@@ -520,13 +549,15 @@ function App() {
                     variant="default"
                     aria-label="Send request"
                     disabled={
-                      busy || !cloud || !data.cloud || !prompt.trim() || !!err
+                      busy || (mode !== "agent" && (!cloud || !data.cloud)) || !prompt.trim() || !!err
                     }
                   >
                     <ArrowUp />
                   </Button>
                 </form>
-                {data.cloud ? (
+                {mode === "agent" ? (
+                  <small>Local only · Up to two Git checks · Confirm each step. Cancel to stop.</small>
+                ) : data.cloud ? (
                   <label className="consent">
                     <input
                       type="checkbox"
