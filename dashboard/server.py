@@ -1,0 +1,215 @@
+"""CodeGuard local dashboard. Run from the trusted checkout as a module."""
+import asyncio
+import os
+import platform
+import secrets
+import threading
+import time
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+
+from codeguard.core.orchestrator import Orchestrator, Outcome
+from codeguard.llm import Settings
+from codeguard.modules.command_guard import CommandGuard
+
+HOST = "127.0.0.1:8765"
+ORIGIN = "http://" + HOST
+DIST = Path(__file__).parent / "dist"
+TEMPLATES = {"status": ("git", "status"), "branch": ("git", "branch", "--show-current")}
+
+
+class Turn(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    mode: Literal["ask", "do", "status", "branch", "clear"]
+    text: str = Field(max_length=1800, default="")
+    cloud: bool = False
+    chat: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    share_history: bool = False
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if len(self.text) > 256 and not (self.mode == "ask" and self.chat):
+            raise ValueError("Only developer questions may use longer input.")
+        if self.mode not in ("ask", "clear") and (self.chat or self.share_history):
+            raise ValueError("Chat context is not executable.")
+        return self
+
+
+def cloud_guard():
+    try:
+        env = os.environ
+        if env.get("CODEGUARD_LLM_API_KEY"):
+            return CommandGuard(Settings(
+                cloud=True, max_calls=10, model=env["CODEGUARD_LLM_MODEL"],
+                input_rate=int(env["CODEGUARD_LLM_INPUT_RATE"]),
+                output_rate=int(env["CODEGUARD_LLM_OUTPUT_RATE"])))
+    except (KeyError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def snapshot(controller, cloud):
+    try:
+        rows = []
+        for session, events in controller.history(limit=50):
+            entries = [e.model_dump(include={"kind", "operation", "decision", "rule_id",
+                       "duration_ms", "status", "timestamp", "usage"}, exclude_none=True)
+                       for e in events]
+            rows.append(dict(id=session.session_id, status=session.status,
+                             time=session.created_at, events=entries))
+    except Exception:
+        rows = None
+    try:
+        policy = controller.policy()
+    except Exception:
+        policy = None
+    return dict(project=controller.root.name, system=platform.system(),
+                python=platform.python_version(), rows=rows, policy=policy, cloud=cloud)
+
+
+def create_app(controller, key, guard=None):
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    busy = threading.Lock()
+    conversations = {}
+
+    def ask(req):
+        # No controller.run_action, preview callback or executable input on this path.
+        if req.chat and not req.share_history:
+            return Outcome("DENIED", reason="Consent required for developer chat.")
+        store = controller.store
+        try:
+            store.migrate()
+            sid = store.start_session()
+        except Exception:
+            return Outcome("INCONCLUSIVE", reason="Cannot start usage audit. Check history.")
+        result = Outcome("INCONCLUSIVE", reason="Answer unavailable. Check history.")
+        pairs = conversations.get(req.chat, [])
+        try:
+            if req.chat:
+                result = guard.explain(req.text, pairs, audit=(store, sid))
+            else:
+                result = guard.ask(req.text, audit=(store, sid))
+        except Exception:
+            pass
+        status = {"SUCCESS": "COMPLETED", "DENIED": "DENIED",
+                  "BUDGET_EXHAUSTED": "BUDGET_EXHAUSTED",
+                  "INCONCLUSIVE": "INCONCLUSIVE"}.get(result.status, "FAILED")
+        try:
+            store.finish_session(sid, status)
+        except Exception:
+            return Outcome("INCONCLUSIVE", reason="Audit closure uncertain. Check history.")
+        if req.chat and result.status == "SUCCESS":
+            if len(conversations) >= 10 and req.chat not in conversations:
+                conversations.pop(next(iter(conversations)))
+            conversations[req.chat] = (pairs + [(req.text, result.stdout)])[-3:]
+        return replace(result, session_id=sid)
+
+    @app.middleware("http")
+    async def boundary(request: Request, call_next):
+        h = request.headers
+        if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
+                or request.method != "GET"):
+            return Response(status_code=403)
+        if request.url.path.startswith("/api/") and not secrets.compare_digest(
+                h.get("authorization", "").encode(), ("Bearer " + key).encode()):
+            return Response(status_code=403)
+        response = await call_next(request)
+        response.headers.update({
+            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'self'; connect-src 'self' ws://" + HOST +
+            "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+        return response
+
+    @app.get("/api/state")
+    def state():
+        return snapshot(controller, guard is not None)
+
+    @app.websocket("/turn")
+    async def turn(ws: WebSocket):
+        if ws.headers.get("host") != HOST or ws.headers.get("origin") != ORIGIN:
+            await ws.close()
+            return
+        await ws.accept()
+        loop = asyncio.get_running_loop()
+
+        async def review(preview, deadline):
+            ticket = secrets.token_urlsafe(24)
+            await ws.send_json(dict(preview=preview, ticket=ticket))
+            reply = await asyncio.wait_for(ws.receive_json(), 60)
+            return time.monotonic() < deadline and reply == {"approve": ticket}
+
+        def confirm(preview):
+            task = asyncio.run_coroutine_threadsafe(review(preview, time.monotonic()+60), loop)
+            try:
+                return task.result(timeout=61) is True
+            except Exception:
+                task.cancel()
+                return False
+
+        def process(req):
+            if not busy.acquire(blocking=False):
+                return Outcome("CONFLICT", reason="Another request is active.")
+            try:
+                if req.mode == "clear":
+                    conversations.pop(req.chat, None)
+                    return Outcome("SUCCESS", reason="Conversation cleared.")
+                if req.mode in TEMPLATES:
+                    argv = TEMPLATES[req.mode]
+
+                    def prepare(store, sid):
+                        prompt = " ".join(argv) + " | Read-only Git query. May reveal names."
+                        if confirm(prompt + "\nProject: " + ascii(str(controller.root))):
+                            return argv
+                        return Outcome("APPROVAL_DECLINED", sid, "No confirmation.")
+
+                    return controller.run_action(None, prepare=prepare)
+                if not req.cloud or guard is None:
+                    return Outcome("DENIED", reason="Cloud consent and configuration required.")
+                if req.mode == "ask":
+                    return ask(req)
+                return guard.do(req.text, controller, confirm=confirm)
+            finally:
+                busy.release()
+
+        try:
+            token = await asyncio.wait_for(ws.receive_text(), 5)
+            if not secrets.compare_digest(token.encode(), key.encode()):
+                return
+            req = Turn.model_validate(await asyncio.wait_for(ws.receive_json(), 10))
+            result = await asyncio.to_thread(process, req)
+            await ws.send_json(asdict(result))
+        except Exception:
+            # Never expose validation inputs, project settings or provider exceptions.
+            pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    if DIST.is_dir():
+        app.mount("/", StaticFiles(directory=DIST, html=True))
+    return app
+
+
+if __name__ == "__main__":
+    import socket
+    import uvicorn
+    if not (DIST / "index.html").exists():
+        raise SystemExit("Build dashboard first with npm run build.")
+    secret = secrets.token_urlsafe(32)
+    server = create_app(Orchestrator(Path.cwd()), secret, cloud_guard())
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 8765))
+        print("Private dashboard link (do not share): " + ORIGIN + "/#" + secret, flush=True)
+        config = uvicorn.Config(server, access_log=False, proxy_headers=False,
+                                ws="websockets-sansio", ws_max_size=8192, ws_max_queue=4)
+        uvicorn.Server(config).run(sockets=[sock])

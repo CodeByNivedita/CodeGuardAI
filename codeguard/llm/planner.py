@@ -4,7 +4,7 @@ from threading import Lock, Thread
 from time import monotonic
 
 from codeguard.storage import AuditEvent, Usage
-from . import provider
+from . import advice, provider
 from .privacy import minimize
 from .schemas import Proposal, Settings
 
@@ -64,13 +64,50 @@ class Planner:
             return Proposal(status=expected)
         body = provider.encode(cfg, cleaned)
         # Conservative estimate for byte-based tokenizers plus chat framing.
+        data, error = self._exchange(body, provider.OUTPUT, audit)
+        if error:
+            return Proposal(status=error)
+        try:
+            intent = provider.decision(data)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return Proposal(status="invalid_response")
+        if intent in ("unsupported", "ambiguous"):
+            return Proposal(status=intent)
+        if intent != expected:
+            return Proposal(status="ambiguous")
+        return Proposal(status="proposed", operation=intent)
+
+    def answer(self, text, history, *, audit):
+        """Return text or a failure code. Share all limits with typed proposals."""
+        if not self._lock.acquire(blocking=False):
+            return None, "unavailable"
+        try:
+            if audit is None or self._audit is not None:
+                return None, "audit_failed"
+            if not self._settings.cloud:
+                return None, "private"
+            body = advice.encode(self._settings, text, history)
+            if body is None:
+                return None, "private"
+            data, error = self._exchange(body, advice.LIMIT, audit)
+            if error:
+                return None, error
+            try:
+                return advice.read(data), None
+            except (ValueError, KeyError, TypeError, RecursionError):
+                return None, "invalid_response"
+        finally:
+            self._lock.release()
+
+    def _exchange(self, body, output, audit):
+        cfg = self._settings
         cap = len(body) + 256
-        tokens = cap + provider.OUTPUT
-        cost = self._price(cap, provider.OUTPUT)
+        tokens = cap + output
+        cost = self._price(cap, output)
         now = monotonic()
         if (self._closed or now >= self._end or self._calls >= cfg.max_calls
                 or self._tokens + tokens > cfg.max_tokens or self._cost + cost > cfg.max_micros):
-            return Proposal(status="budget_exhausted")
+            return None, "budget_exhausted"
         self._calls += 1
         self._tokens += tokens
         self._cost += cost
@@ -78,9 +115,9 @@ class Planner:
         try:
             error, raw = _bounded(self._send, cfg, body, min(self._end, now + cfg.timeout))
         except RuntimeError:
-            return Proposal(status="unavailable")
+            return None, "unavailable"
         if error:
-            return Proposal(status=error)
+            return None, error
         try:
             data = provider.decode(raw)
             usage = data["usage"]
@@ -92,7 +129,7 @@ class Planner:
             actual = self._price(i, o)
             record = Usage(input_tokens=i, output_tokens=o, cost_usd_micros=actual)
         except (ValueError, TypeError, KeyError, RecursionError):
-            return Proposal(status="invalid_response")
+            return None, "invalid_response"
         self._tokens += total - tokens
         self._cost += actual - cost
         if audit is not None:
@@ -100,16 +137,8 @@ class Planner:
                 store, sid = audit
                 store.append_event(AuditEvent(session_id=sid, kind="USAGE", usage=record))
             except Exception:
-                return Proposal(status="audit_failed")
-        if i > cap or o > provider.OUTPUT or monotonic() >= self._end:
-            return Proposal(status="budget_exhausted")
+                return None, "audit_failed"
+        if i > cap or o > output or monotonic() >= self._end:
+            return None, "budget_exhausted"
         self._closed = False
-        try:
-            intent = provider.decision(data)
-        except (ValueError, TypeError, KeyError, RecursionError):
-            return Proposal(status="invalid_response")
-        if intent in ("unsupported", "ambiguous"):
-            return Proposal(status=intent)
-        if intent != expected:
-            return Proposal(status="ambiguous")
-        return Proposal(status="proposed", operation=intent)
+        return data, None
