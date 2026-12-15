@@ -242,11 +242,12 @@ class HistoryStore:
             if conn is not None:
                 conn.close()
 
-    def migrate(self):
+    def migrate(self, *, prune=True):
         with self._transaction(initialize=True) as db:
             _require(db.execute("PRAGMA quick_check").fetchone()[0] == "ok")
             _require(not db.execute("PRAGMA foreign_key_check").fetchone())
-            self._prune(db)
+            if prune:
+                self._prune(db)
 
     def _session(self, db, sid, active=True):
         _require(type(sid) is str and re.fullmatch(SID, sid))

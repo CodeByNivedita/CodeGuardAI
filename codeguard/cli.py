@@ -8,7 +8,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from codeguard import __version__
-from codeguard.core.context import (ContextError,inspect_context,)
+from codeguard.core.context import ContextError, canonicalize_root, inspect_context
+from codeguard.storage import HistoryStore
 
 
 app = typer.Typer(
@@ -193,38 +194,33 @@ def doctor():
 
 @app.command()
 def init():
-    """Initialize CodeGuard in the current project."""
+    """Register the local project marker and prepare private history without granting trust."""
+    try:
+        root = canonicalize_root(Path.cwd())
+        marker = root / ".codeguard"
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            existing = False
+        else:
+            existing = True
+            if canonicalize_root(marker) != marker:
+                raise ContextError("Invalid project marker")
 
-    project_path = Path.cwd()
-    config_path = project_path / ".codeguard"
+        HistoryStore(root).migrate(prune=False)
+        if not existing:
+            marker.mkdir(mode=0o700)
+    except (OSError, ValueError, RuntimeError):
+        typer.echo("Initialization failed. Check project marker and private history.", err=True)
+        raise typer.Exit(code=1) from None
 
-    if config_path.is_symlink():
-        console.print(
-            "[red]Refusing to use a symbolic link.[/red]"
-        )
-        raise typer.Exit(code=1)
+    if existing:
+        typer.echo("CodeGuard is already initialized. Private history ready.")
+    else:
+        typer.echo("CodeGuard initialized successfully.")
+    console.print(safe_text(f"Project: {root}"))
+    console.print(safe_text(f"Configuration: {marker}"))
 
-    if config_path.exists():
-
-        if not config_path.is_dir():
-            console.print(
-                "[red]Configuration path is not a directory.[/red]"
-            )
-            raise typer.Exit(code=1)
-
-        console.print(
-            "[yellow]CodeGuard is already initialized.[/yellow]"
-        )
-        return
-
-    config_path.mkdir(exist_ok=False)
-
-    console.print(
-        "[green]CodeGuard initialized successfully.[/green]"
-    )
-
-    console.print(f"Project: {project_path}")
-    console.print(f"Configuration: {config_path}")
 
 def safe_text(value: str) -> Text:
     """Render untrusted metadata without control characters."""
