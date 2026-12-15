@@ -100,7 +100,7 @@ def _inspect(path, directory=False):
         _require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0)
 
 
-def _prepare(folder, project, initialize):
+def _private_folder(folder, project, initialize):
     _require(folder.is_absolute() and ".." not in folder.parts)
     if os.name == "nt":
         _require(len(folder.drive) == 2 and ":" not in str(folder)[2:])
@@ -119,6 +119,21 @@ def _prepare(folder, project, initialize):
         else:
             folder.mkdir(mode=0o700)
     _inspect(folder, True)
+
+
+def read_private_runtime(folder, project):
+    """Read bounded operator settings using the same private ACL as history."""
+    _private_folder(folder, project, False)
+    path = folder / "runtime.json"
+    _inspect(path)
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    _require(len(data) <= 65536)
+    return data.decode("utf-8")
+
+
+def _prepare(folder, project, initialize):
+    _private_folder(folder, project, initialize)
     db = folder / "history.db"
     for suffix in ("-journal", "-wal", "-shm"):
         side = db.with_name(db.name + suffix)
