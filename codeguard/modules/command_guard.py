@@ -43,10 +43,10 @@ class CommandGuard:
         parse_supported_argv(argv, uuid4().hex)
         return argv, f"{' '.join(argv)} | Read-only. {explanation}"
 
-    def ask(self, text):
-        """Ephemeral suggestion. No store, permit, or executor."""
+    def ask(self, text, *, audit=None):
+        """Suggestion only. Optional usage audit, no permit or execution."""
         try:
-            plan = self._plan(text)
+            plan = self._plan(text, audit)
             if isinstance(plan, Outcome):
                 return plan
             return Outcome("SUCCESS", reason=f"Suggestion only: {plan[1]}")
@@ -68,3 +68,15 @@ class CommandGuard:
             return argv
 
         return controller.run_action(None, prepare=prepare)
+
+    def explain(self, text, history, *, audit):
+        """Advice has no action, permit or confirmation path."""
+        answer, error = self._planner.answer(text, history, audit=audit)
+        if error:
+            status, reason = _STOPS[error]
+            if error == "private":
+                reason = "Withheld locally. Remove private details, credentials, links or long IDs."
+            if error == "invalid_response":
+                reason = "Answer withheld or incomplete. Try a shorter, non-sensitive question."
+            return Outcome(status, reason=reason)
+        return Outcome("SUCCESS", stdout=answer)
