@@ -45,15 +45,17 @@ class Planner:
         cfg = self._settings
         return (inputs * cfg.input_rate + outputs * cfg.output_rate + 999999) // 1000000
 
-    def propose(self, text: str) -> Proposal:
+    def propose(self, text: str, *, audit=None) -> Proposal:
         if not self._lock.acquire(blocking=False):
             return Proposal(status="unavailable")
         try:
-            return self._plan(text)
+            if audit is not None and self._audit is not None:
+                return Proposal(status="audit_failed")
+            return self._plan(text, self._audit if audit is None else audit)
         finally:
             self._lock.release()
 
-    def _plan(self, text):
+    def _plan(self, text, audit):
         cfg = self._settings
         if not cfg.cloud:
             return Proposal(status="private")
@@ -93,9 +95,9 @@ class Planner:
             return Proposal(status="invalid_response")
         self._tokens += total - tokens
         self._cost += actual - cost
-        if self._audit is not None:
+        if audit is not None:
             try:
-                store, sid = self._audit
+                store, sid = audit
                 store.append_event(AuditEvent(session_id=sid, kind="USAGE", usage=record))
             except Exception:
                 return Proposal(status="audit_failed")
