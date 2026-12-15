@@ -1,0 +1,113 @@
+"""One planner per trusted session. No action resolver, execution or approval access."""
+from queue import Empty, Queue
+from threading import Lock, Thread
+from time import monotonic
+
+from codeguard.storage import AuditEvent, Usage
+from . import provider
+from .privacy import minimize
+from .schemas import Proposal, Settings
+
+
+def _bounded(send, settings, body, deadline):
+    # Bound caller latency even during DNS resolution or slow streaming.
+    queue = Queue(maxsize=1)
+
+    def worker():
+        try:
+            if monotonic() >= deadline:
+                raise TimeoutError
+            queue.put((None, send(settings, body, deadline)))
+        except TimeoutError:
+            queue.put(("timeout", None))
+        except Exception:
+            queue.put(("unavailable", None))
+
+    Thread(target=worker, daemon=True).start()
+    try:
+        result = queue.get(timeout=max(0, deadline - monotonic()))
+    except Empty:
+        return "timeout", None
+    return result if monotonic() < deadline else ("timeout", None)
+
+
+class Planner:
+    def __init__(self, settings: Settings, *, send=provider.complete, audit=None):
+        self._settings = Settings.model_validate(settings.model_dump())
+        self._send = send
+        self._audit = audit
+        self._lock = Lock()
+        self._end = monotonic() + self._settings.session_seconds
+        self._calls = self._tokens = self._cost = 0
+        self._closed = False
+
+    def _price(self, inputs, outputs):
+        cfg = self._settings
+        return (inputs * cfg.input_rate + outputs * cfg.output_rate + 999999) // 1000000
+
+    def propose(self, text: str) -> Proposal:
+        if not self._lock.acquire(blocking=False):
+            return Proposal(status="unavailable")
+        try:
+            return self._plan(text)
+        finally:
+            self._lock.release()
+
+    def _plan(self, text):
+        cfg = self._settings
+        if not cfg.cloud:
+            return Proposal(status="private")
+        expected, cleaned = minimize(text)
+        if cleaned is None:
+            return Proposal(status=expected)
+        body = provider.encode(cfg, cleaned)
+        # Conservative estimate for byte-based tokenizers plus chat framing.
+        cap = len(body) + 256
+        tokens = cap + provider.OUTPUT
+        cost = self._price(cap, provider.OUTPUT)
+        now = monotonic()
+        if (self._closed or now >= self._end or self._calls >= cfg.max_calls
+                or self._tokens + tokens > cfg.max_tokens or self._cost + cost > cfg.max_micros):
+            return Proposal(status="budget_exhausted")
+        self._calls += 1
+        self._tokens += tokens
+        self._cost += cost
+        self._closed = True  # Unknown billing or audit failure stops this session.
+        try:
+            error, raw = _bounded(self._send, cfg, body, min(self._end, now + cfg.timeout))
+        except RuntimeError:
+            return Proposal(status="unavailable")
+        if error:
+            return Proposal(status=error)
+        try:
+            data = provider.decode(raw)
+            usage = data["usage"]
+            i, o = usage["prompt_tokens"], usage["completion_tokens"]
+            total = usage["total_tokens"]
+            if (any(type(n) is not int or n <= 0 for n in (i, o, total))
+                    or total != i + o or total > 10**9):
+                raise ValueError
+            actual = self._price(i, o)
+            record = Usage(input_tokens=i, output_tokens=o, cost_usd_micros=actual)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return Proposal(status="invalid_response")
+        self._tokens += total - tokens
+        self._cost += actual - cost
+        if self._audit is not None:
+            try:
+                store, sid = self._audit
+                store.append_event(AuditEvent(session_id=sid, kind="USAGE", usage=record))
+            except Exception:
+                return Proposal(status="audit_failed")
+        if i > cap or o > provider.OUTPUT or monotonic() >= self._end:
+            return Proposal(status="budget_exhausted")
+        self._closed = False
+        try:
+            intent = provider.decision(data)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return Proposal(status="invalid_response")
+        if intent in ("unsupported", "ambiguous"):
+            return Proposal(status=intent)
+        if intent != expected:
+            return Proposal(status="ambiguous")
+        return Proposal(status="proposed", operation=intent)
