@@ -242,6 +242,10 @@ def run(argv: list[str] = typer.Argument(None)):
     except (Exception, KeyboardInterrupt):
         typer.echo("Project or controller unavailable.", err=True)
         raise typer.Exit(1)
+    _show_outcome(outcome)
+
+
+def _show_outcome(outcome):
     typer.echo(f"{outcome.status} {outcome.reason}  session={outcome.session_id or '-'}")
     if outcome.stdout:
         typer.echo(outcome.stdout)
@@ -288,6 +292,59 @@ def history(status: str = typer.Option(None), limit: int = typer.Option(20, min=
                 usage = event.usage
                 typer.echo(f"  tokens={usage.input_tokens}/{usage.output_tokens} "
                            f"cost_usd_micros={usage.cost_usd_micros}")
+
+
+def _interactive():
+    import sys
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _confirm_plan(preview):
+    typer.echo(preview)
+    if not _interactive():
+        typer.echo("Interactive terminal required for confirmation.")
+        return False
+    return typer.confirm("Request execution subject to policy?", default=False)
+
+
+def _command_guard(text, cloud, execute):
+    import os
+    from codeguard.llm import Settings
+    from codeguard.modules.command_guard import CommandGuard
+
+    if not cloud:
+        typer.echo("Cloud disabled. Use --cloud to send filtered request text to OpenAI.")
+        raise typer.Exit(3)
+    try:
+        settings = Settings(cloud=True, model=os.environ["CODEGUARD_LLM_MODEL"],
+                            input_rate=int(os.environ["CODEGUARD_LLM_INPUT_RATE"]),
+                            output_rate=int(os.environ["CODEGUARD_LLM_OUTPUT_RATE"]))
+    except (KeyError, ValueError, OverflowError):
+        typer.echo("Invalid model or pricing. See docs/COMMAND_GUARD.md.", err=True)
+        raise typer.Exit(2)
+    typer.echo("Cloud enabled: filtered request text may be sent to OpenAI.")
+    try:
+        guard = CommandGuard(settings)
+        if execute:
+            outcome = guard.do(text, Orchestrator(Path.cwd()), confirm=_confirm_plan)
+        else:
+            outcome = guard.ask(text)
+    except (Exception, KeyboardInterrupt):
+        typer.echo("Controller unavailable. Check history before retrying.", err=True)
+        raise typer.Exit(1)
+    _show_outcome(outcome)
+
+
+@app.command()
+def ask(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
+    """Suggest one read-only Git command without executing it."""
+    _command_guard(text, cloud, False)
+
+
+@app.command()
+def do(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
+    """Preview one read-only Git command and request confirmation."""
+    _command_guard(text, cloud, True)
 
 
 if __name__ == "__main__":

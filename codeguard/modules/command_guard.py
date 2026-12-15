@@ -1,0 +1,70 @@
+"""Single-step, read-only natural language plans. No provider-supplied argv."""
+from time import monotonic
+from types import MappingProxyType
+from uuid import uuid4
+
+from codeguard.core.orchestrator import Outcome
+from codeguard.llm import Planner, Proposal
+from codeguard.llm import provider
+from codeguard.security.registry import parse_supported_argv
+
+_TEMPLATES = MappingProxyType({
+    "git_status": (("git", "status"), "Lists working tree changes. May reveal filenames."),
+    "current_branch": (("git", "branch", "--show-current"),
+                       "Shows the current branch name. Detached HEAD may return no name."),
+})
+_STOPS = {
+    "ambiguous": ("INVALID_INPUT", "Choose one: Git status or current branch?"),
+    "unsupported": ("INVALID_INPUT", "Only Git status and current branch are supported."),
+    "private": ("DENIED", "Cloud disabled or request withheld by privacy checks."),
+    "budget_exhausted": ("BUDGET_EXHAUSTED", "Planning limit reached."),
+    "timeout": ("TIMEOUT", "Provider timed out. Check usage before retrying."),
+    "unavailable": ("INCONCLUSIVE", "Provider unavailable."),
+    "invalid_response": ("INCONCLUSIVE", "Invalid provider response."),
+    "audit_failed": ("INCONCLUSIVE", "Required usage audit failed."),
+}
+
+
+class CommandGuard:
+    """Keep this instance for the logical session, including after a refusal."""
+
+    def __init__(self, settings, *, send=None):
+        self._planner = Planner(settings, send=provider.complete if send is None else send)
+        self._deadline = monotonic() + settings.session_seconds
+
+    def _plan(self, text, audit=None):
+        sid = None if audit is None else audit[1]
+        proposal = self._planner.propose(text, audit=audit)
+        proposal = Proposal.model_validate(proposal.model_dump())
+        if proposal.status != "proposed":
+            status, message = _STOPS[proposal.status]
+            return Outcome(status, sid, message)
+        argv, explanation = _TEMPLATES[proposal.operation]
+        parse_supported_argv(argv, uuid4().hex)
+        return argv, f"{' '.join(argv)} | Read-only. {explanation}"
+
+    def ask(self, text):
+        """Ephemeral suggestion. No store, permit, or executor."""
+        try:
+            plan = self._plan(text)
+            if isinstance(plan, Outcome):
+                return plan
+            return Outcome("SUCCESS", reason=f"Suggestion only: {plan[1]}")
+        except Exception:
+            return Outcome("INCONCLUSIVE", reason="Planning failed.")
+
+    def do(self, text, controller, *, confirm):
+        """confirm is a trusted local UI callback, never an API request value."""
+        def prepare(store, sid):
+            plan = self._plan(text, (store, sid))
+            if isinstance(plan, Outcome):
+                return plan
+            argv, preview = plan
+            target = ascii(str(controller.root))
+            if confirm(f"{preview}\nProject: {target}") is not True:
+                return Outcome("APPROVAL_DECLINED", sid, "No confirmation.")
+            if monotonic() >= self._deadline:
+                return Outcome("BUDGET_EXHAUSTED", sid, "Session expired.")
+            return argv
+
+        return controller.run_action(None, prepare=prepare)
