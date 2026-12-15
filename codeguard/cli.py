@@ -1,11 +1,15 @@
 ﻿from pathlib import Path
+from typing import get_args
 import typer
+from codeguard.core.orchestrator import Orchestrator
+from codeguard.storage.models import Session
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from codeguard import __version__
-from codeguard.core.context import (ContextError,inspect_context,)
+from codeguard.core.context import ContextError, canonicalize_root, inspect_context
+from codeguard.storage import HistoryStore
 
 
 app = typer.Typer(
@@ -32,7 +36,10 @@ def show_banner():
 
 
 @app.callback(invoke_without_command=True)
-def main(ctx: typer.Context):
+def main(ctx: typer.Context, show_version: bool = typer.Option(False, "--version")):
+    if show_version:
+        version()
+        raise typer.Exit()
     if ctx.invoked_subcommand is None:
         show_banner()
 
@@ -187,38 +194,33 @@ def doctor():
 
 @app.command()
 def init():
-    """Initialize CodeGuard in the current project."""
+    """Register the local project marker and prepare private history without granting trust."""
+    try:
+        root = canonicalize_root(Path.cwd())
+        marker = root / ".codeguard"
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            existing = False
+        else:
+            existing = True
+            if canonicalize_root(marker) != marker:
+                raise ContextError("Invalid project marker")
 
-    project_path = Path.cwd()
-    config_path = project_path / ".codeguard"
+        HistoryStore(root).migrate(prune=False)
+        if not existing:
+            marker.mkdir(mode=0o700)
+    except (OSError, ValueError, RuntimeError):
+        typer.echo("Initialization failed. Check project marker and private history.", err=True)
+        raise typer.Exit(code=1) from None
 
-    if config_path.is_symlink():
-        console.print(
-            "[red]Refusing to use a symbolic link.[/red]"
-        )
-        raise typer.Exit(code=1)
+    if existing:
+        typer.echo("CodeGuard is already initialized. Private history ready.")
+    else:
+        typer.echo("CodeGuard initialized successfully.")
+    console.print(safe_text(f"Project: {root}"))
+    console.print(safe_text(f"Configuration: {marker}"))
 
-    if config_path.exists():
-
-        if not config_path.is_dir():
-            console.print(
-                "[red]Configuration path is not a directory.[/red]"
-            )
-            raise typer.Exit(code=1)
-
-        console.print(
-            "[yellow]CodeGuard is already initialized.[/yellow]"
-        )
-        return
-
-    config_path.mkdir(exist_ok=False)
-
-    console.print(
-        "[green]CodeGuard initialized successfully.[/green]"
-    )
-
-    console.print(f"Project: {project_path}")
-    console.print(f"Configuration: {config_path}")
 
 def safe_text(value: str) -> Text:
     """Render untrusted metadata without control characters."""
@@ -229,6 +231,63 @@ def safe_text(value: str) -> Text:
     )
 
     return Text(sanitized)
+
+
+
+@app.command()
+def run(argv: list[str] = typer.Argument(None)):
+    """Run an exact supported Git template after --."""
+    try:
+        outcome = Orchestrator(Path.cwd()).run_action(argv)
+    except (Exception, KeyboardInterrupt):
+        typer.echo("Project or controller unavailable.", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{outcome.status} {outcome.reason}  session={outcome.session_id or '-'}")
+    if outcome.stdout:
+        typer.echo(outcome.stdout)
+    if outcome.stderr:
+        typer.echo(outcome.stderr, err=True)
+    raise typer.Exit(outcome.exit_code)
+
+
+@app.command()
+def policy():
+    """Inspect Phase 1 policy without executing Git."""
+    typer.echo("Default DENY | read-only Git | runtime checks required at dispatch")
+    try:
+        decisions = Orchestrator(Path.cwd()).policy()
+    except (Exception, KeyboardInterrupt):
+        typer.echo("DENY both templates: trusted runtime or project unavailable.", err=True)
+        raise typer.Exit(1)
+    for command, (decision, rule) in decisions.items():
+        typer.echo(f"{command}  {decision}  {rule}")
+
+
+@app.command()
+def history(status: str = typer.Option(None), limit: int = typer.Option(20, min=1, max=200),
+            offset: int = typer.Option(0, min=0, max=1000000)):
+    """List private audit records for this project."""
+    if status is not None and status not in get_args(Session.model_fields["status"].annotation):
+        typer.echo("Invalid session status.", err=True)
+        raise typer.Exit(2)
+    try:
+        rows = Orchestrator(Path.cwd()).history(status=status, limit=limit, offset=offset)
+    except (Exception, KeyboardInterrupt):
+        typer.echo("History unavailable or not initialized.", err=True)
+        raise typer.Exit(1)
+    if not rows:
+        typer.echo("No matching sessions.")
+    for session, events in rows:
+        typer.echo(f"{session.session_id}  {session.status}")
+        for event in events:
+            if event.kind == "POLICY":
+                typer.echo(f"  {event.operation}  {event.decision}  {event.rule_id}")
+            elif event.kind == "RESULT":
+                typer.echo(f"  {event.status}  process={event.exit_code}  {event.duration_ms} ms")
+            elif event.usage:
+                usage = event.usage
+                typer.echo(f"  tokens={usage.input_tokens}/{usage.output_tokens} "
+                           f"cost_usd_micros={usage.cost_usd_micros}")
 
 
 if __name__ == "__main__":
