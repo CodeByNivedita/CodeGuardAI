@@ -4,7 +4,7 @@
 |---|---|
 | Version | 1.0 |
 | Status | Proposed controls; not implemented or independently audited |
-| Owner | Arman Hasan |
+| Owner | Nivedita Kasaudhan |
 | Baseline | PRD.md v1.0 (CG-01–CG-25); docs/ARCHITECTURE.md v1.0 |
 | Environment | VS Code, Windows 11 / PowerShell, Python 3.11+; Linux Docker workers in later phases |
 
