@@ -3,10 +3,10 @@ from typing import get_args
 import typer
 from codeguard.core.orchestrator import Orchestrator
 from codeguard.storage.models import Session
-from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+from rich.console import Console
 from codeguard import __version__
 from codeguard.core.context import ContextError, canonicalize_root, inspect_context
 from codeguard.storage import HistoryStore
@@ -245,12 +245,16 @@ def run(argv: list[str] = typer.Argument(None)):
     _show_outcome(outcome)
 
 
-def _show_outcome(outcome):
+def _print_outcome(outcome):
     typer.echo(f"{outcome.status} {outcome.reason}  session={outcome.session_id or '-'}")
     if outcome.stdout:
         typer.echo(outcome.stdout)
     if outcome.stderr:
         typer.echo(outcome.stderr, err=True)
+
+
+def _show_outcome(outcome):
+    _print_outcome(outcome)
     raise typer.Exit(outcome.exit_code)
 
 
@@ -307,10 +311,9 @@ def _confirm_plan(preview):
     return typer.confirm("Request execution subject to policy?", default=False)
 
 
-def _command_guard(text, cloud, execute):
+def _cloud_settings(cloud):
     import os
     from codeguard.llm import Settings
-    from codeguard.modules.command_guard import CommandGuard
 
     if not cloud:
         typer.echo("Cloud disabled. Use --cloud to send filtered request text to OpenAI.")
@@ -323,6 +326,13 @@ def _command_guard(text, cloud, execute):
         typer.echo("Invalid model or pricing. See docs/COMMAND_GUARD.md.", err=True)
         raise typer.Exit(2)
     typer.echo("Cloud enabled: filtered request text may be sent to OpenAI.")
+    return settings
+
+
+def _command_guard(text, cloud, execute):
+    from codeguard.modules.command_guard import CommandGuard
+
+    settings = _cloud_settings(cloud)
     try:
         guard = CommandGuard(settings)
         if execute:
@@ -345,6 +355,23 @@ def ask(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filte
 def do(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
     """Preview one read-only Git command and request confirmation."""
     _command_guard(text, cloud, True)
+
+
+@app.command()
+def shell(cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
+    """Start an interactive Git assistant. Bare requests only suggest commands."""
+    from codeguard.modules.intelligent_shell import interact
+
+    settings = _cloud_settings(cloud)
+    if not _interactive():
+        typer.echo("Interactive terminal required.", err=True)
+        raise typer.Exit(3)
+    try:
+        code = interact(settings, Orchestrator(Path.cwd()), _interactive, _print_outcome)
+    except (Exception, KeyboardInterrupt):
+        typer.echo("Shell stopped. Check history before retrying.", err=True)
+        code = 1
+    raise typer.Exit(code)
 
 
 if __name__ == "__main__":
