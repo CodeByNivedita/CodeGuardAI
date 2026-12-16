@@ -14,6 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
+from codeguard.modules.repository_doctor import inspect_repository
+from codeguard.security.inventory import identity, label
+from codeguard.core.context import canonicalize_root
 from codeguard.core.orchestrator import Orchestrator, Outcome
 from codeguard.modules.safe_fix import run_fix
 from codeguard.modules.sandbox_guard import run_sandbox
@@ -81,7 +84,7 @@ def snapshot(controller, cloud):
         policy = controller.policy()
     except Exception:
         policy = None
-    return dict(project=controller.root.name, system=platform.system(),
+    return dict(project=label(controller.root), system=platform.system(),
                 python=platform.python_version(), rows=rows, policy=policy, cloud=cloud)
 
 
@@ -89,6 +92,11 @@ def create_app(controller, key, guard=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     busy = threading.Lock()
     conversations = {}
+    try:
+        scan_root = canonicalize_root(controller.root)
+        expected = identity(scan_root)
+    except (OSError, ValueError):
+        expected = None
 
     def ask(req):
         # No controller.run_action, preview callback or executable input on this path.
@@ -126,7 +134,9 @@ def create_app(controller, key, guard=None):
     async def boundary(request: Request, call_next):
         h = request.headers
         if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
-                or request.method != "GET"):
+                or (request.method != "GET" and not (
+                    request.method == "POST" and request.url.path == "/api/inventory"
+                    and h.get("origin") == ORIGIN))):
             return Response(status_code=403)
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
                 h.get("authorization", "").encode(), ("Bearer " + key).encode()):
@@ -139,6 +149,30 @@ def create_app(controller, key, guard=None):
             "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
         return response
+
+    @app.post("/api/inventory")
+    async def inventory(request: Request):
+        if request.url.query or request.headers.get("content-length", "0") != "0":
+            return Response(status_code=400)
+        async for chunk in request.stream():
+            if chunk:
+                return Response(status_code=400)
+        if expected is None:
+            return Response(status_code=403)
+
+        def scan():
+            if not busy.acquire(blocking=False):
+                return Response(status_code=409)
+            try:
+                return inspect_repository(scan_root, expected)
+            except (ValueError, OSError):
+                return Response(status_code=403)
+            except Exception:
+                return Response(status_code=500)
+            finally:
+                busy.release()
+
+        return await asyncio.to_thread(scan)
 
     @app.get("/api/state")
     def state():

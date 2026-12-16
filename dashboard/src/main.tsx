@@ -83,12 +83,14 @@ if (location.hash) {
   sessionStorage.setItem("cg", token);
   history.replaceState(null, "", "/");
 }
+import RepositoryDoctor from "./RepositoryDoctor";
 const pages = [
   "Overview",
   "Command center",
   "History",
   "Safety policy",
   "Usage",
+  "Repository Doctor",
 ];
 const icons = [
   LayoutGrid,
@@ -96,6 +98,7 @@ const icons = [
   History,
   ShieldCheck,
   ChartNoAxesCombined,
+  FolderGit2,
 ];
 const templates = ["git status", "git branch --show-current"];
 function Terrain() {
@@ -431,6 +434,7 @@ function App() {
           ) : (
             <h1>{pages[page]}</h1>
           )}
+          {page === 5 && <RepositoryDoctor project={data.project} token={token} online={!err} />}
           {(page === 0 || page === 4) && (
             <>
               <div className="stats">
