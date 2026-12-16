@@ -18,7 +18,8 @@ class Usage(StrictModel):
 class AuditEvent(StrictModel):
     session_id: str = Field(pattern=SID)
     kind: Literal["CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
-                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN"]
+                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
+                  "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     usage: Usage | None = None
 
 
@@ -36,7 +37,8 @@ class HistoryEntry(StrictModel):
     sequence: int = Field(gt=0)
     timestamp: int = Field(ge=0)
     kind: Literal["START", "POLICY", "RESULT", "END", "CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
-                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN"]
+                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
+                  "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     action_key: str | None = Field(default=None, pattern=DIGEST)
     operation: Literal["git_status", "current_branch"] | None = None
     digest: str | None = Field(default=None, pattern=DIGEST)

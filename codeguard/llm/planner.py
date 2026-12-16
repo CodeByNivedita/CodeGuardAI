@@ -99,6 +99,21 @@ class Planner:
         finally:
             self._lock.release()
 
+    def repair(self, source, language, line, attempt, *, audit, consent, previous_line=None):
+        from . import repair
+
+        with self._lock:
+            if not self._settings.cloud or consent is not True or audit is None:
+                return None, "private"
+            try:
+                body = repair.encode(self._settings, source, language, line, attempt, previous_line)
+                data, error = self._exchange(body, repair.LIMIT, audit)
+                if error:
+                    return None, error
+                return repair.read(data), None
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return None, "invalid_response"
+
     def _exchange(self, body, output, audit):
         cfg = self._settings
         cap = len(body) + 256

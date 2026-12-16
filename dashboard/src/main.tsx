@@ -1,3 +1,4 @@
+import {FixReview, type Suggestion} from "./FixReview";
 import { useState, useEffect, useRef, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { motion } from "framer-motion";
@@ -141,6 +142,7 @@ type ActivityFrame = { activity: string; detail: string; done: number; total: nu
 
 function App() {
   const [timeline, updateTimeline] = useState<ActivityFrame[]>([]);
+  const [language, setLanguage] = useState("English");
   const progress = timeline.at(-1);
   const [data, set] = useState<State>(),
     [err, error] = useState(""),
@@ -151,9 +153,11 @@ function App() {
     [mode, choose] = useState("ask"),
     [prompt, write] = useState(""),
     [logs, log] = useState<string[]>([]),
-    [plan, review] = useState<{ preview: string; ticket: string }>(),
+    [plan, review] = useState<{ preview: string | Suggestion; ticket: string }>(),
     [filter, search] = useState(""),
     [loading, refresh] = useState(true);
+  const auto = mode === "autofix";
+  const fixMode = auto || mode === "fix";
   const chat = useRef(crypto.randomUUID().replaceAll("-", ""));
   const socket = useRef<WebSocket | null>(null),
     input = useRef<HTMLTextAreaElement>(null),
@@ -209,7 +213,8 @@ function App() {
     const fixed = ["status", "branch"].includes(action);
     const clearing = action === "clear";
     const sandbox = action === "sandbox";
-    const agent = action === "agent" || sandbox;
+    const fix = action === "fix" || action === "autofix";
+    const agent = fix || action === "agent" || sandbox;
     if (!clearing && !fixed && (!prompt.trim() || (!agent && (!cloud || !data?.cloud))))
       return;
     const ws = new WebSocket("ws://" + location.host + "/turn");
@@ -224,7 +229,7 @@ function App() {
             ? templates[Number(action === "branch")]
             : action === "ask"
               ? "Ask · waiting for developer advice"
-              : sandbox ? "Sandbox · Python syntax" : agent ? "Agent · local plan" : "Do · Git request"),
+              : auto ? "AutoFix · Python" : fix ? "SafeFix · Python" : sandbox ? "Sandbox · Python syntax" : agent ? "Agent · local plan" : "Do · Git request"),
       );
     let received = false;
     ws.onopen = () => {
@@ -232,7 +237,8 @@ function App() {
       ws.send(
         JSON.stringify({
           mode: action,
-          text: fixed || clearing ? "" : sandbox ? prompt : prompt.trim(),
+          language: fix ? language : undefined,
+          text: fixed || clearing ? "" : sandbox || fix ? prompt : prompt.trim(),
           chat: action === "ask" || clearing ? chat.current : undefined,
           share_history: action === "ask" && cloud,
           cloud: !agent && !fixed && cloud,
@@ -242,7 +248,13 @@ function App() {
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (agent && msg.activity) {
-        updateTimeline((items) => [...items, msg]);
+        updateTimeline((items) => {
+          if (!fix) return [...items, msg];
+          const previous = items.at(-1);
+          const next = previous?.activity === "OpenAI"
+            ? [...items.slice(0, -1), {...previous, detail: "Suggestion generated"}] : items;
+          return [...(previous?.activity === msg.activity ? next.slice(0, -1) : next), msg];
+        });
         return;
       }
       if (msg.preview) {
@@ -267,7 +279,15 @@ function App() {
         return;
       }
       if (agent) {
-        append((sandbox ? "Sandbox · " : "Agent report · ") + msg.status + "\n" + msg.reason);
+        if (fix) {
+          updateTimeline(items => [...items.filter(item =>
+            item.activity !== "Review" && !item.detail.startsWith("Checking") &&
+            !item.detail.startsWith("Generating")), {
+              activity: msg.status === "SUCCESS" ? "Done" : "Stopped",
+              detail: msg.reason, done: 0, total: 0
+          }]);
+        }
+        append((auto ? "AutoFix · " : fix ? "SafeFix · " : sandbox ? "Sandbox · " : "Agent report · ") + msg.status + "\n" + msg.reason);
         return;
       }
       if (msg.status === "BUDGET_EXHAUSTED") {
@@ -283,6 +303,7 @@ function App() {
       );
     };
     ws.onclose = () => {
+      if (!received && fix) updateTimeline([{activity:"Offline", detail:"Connection closed. Check History.", done:0, total:0}]);
       if (!received)
         append("Connection closed. Check history before retrying.");
       socket.current = null;
@@ -290,7 +311,7 @@ function App() {
       wait(false);
       load();
     };
-    if (!fixed && !clearing) write("");
+    if (!fix && !fixed && !clearing) write("");
   }
   function decide(ok: boolean) {
     if (socket.current?.readyState === 1)
@@ -490,10 +511,11 @@ function App() {
                     : "Ask about programming, debugging or GitHub.\nDo supports Git status and current branch only."}
                   {busy ? "\n  Waiting for response…" : ""}
                 </pre>
-                {(mode === "agent" || mode === "sandbox") && (
-                  <section className="agent" aria-label="Agent activity" aria-live="polite">
-                    <strong>{mode === "sandbox" ? "Sandbox" : "Agent activity"} · {progress ? progress.done + "/" + progress.total + " verified" : mode === "sandbox" ? "Python syntax check" : "Local planning"}</strong>
-                    {progress && <progress value={progress.done} max={progress.total} />}
+                {(mode === "agent" || mode === "sandbox" || fixMode) && (
+                  <section className={fixMode ? "agent fix-activity" : "agent"} aria-label="Agent activity" aria-live="polite">
+                    {fixMode ? <strong>{auto ? "AutoFix" : "SafeFix"} · {busy ? (plan ? "Waiting for you" : "Working…") : progress?.activity || "Python syntax only"}</strong> :
+                    <strong>{mode === "sandbox" ? "Sandbox" : "Agent activity"} · {progress ? progress.done + "/" + progress.total + " verified" : mode === "sandbox" ? "Python syntax check" : "Local planning"}</strong>}
+                    {!fixMode && progress && <progress value={progress.done} max={progress.total} />}
                     {timeline.map((item, i) => (
                       <div key={i}><b>{item.activity}</b><span>{item.detail}</span></div>
                     ))}
@@ -524,12 +546,14 @@ function App() {
                     <option value="do">Do</option>
                     <option value="agent">Agent</option>
                     <option value="sandbox">Sandbox</option>
+                    <option value="autofix">AutoFix Agent</option>
+                    <option value="fix">SafeFix · Manual</option>
                   </select>
                   <textarea
-                    rows={2}
+                    disabled={busy && fixMode} rows={fixMode ? 5 : 2}
                     onKeyDown={(e) => {
                       if (
-                        e.key === "Enter" &&
+                        !fixMode && e.key === "Enter" &&
                         !e.shiftKey &&
                         !e.nativeEvent.isComposing
                       ) {
@@ -539,26 +563,31 @@ function App() {
                     }}
                     ref={input}
                     aria-label="Natural language request"
-                    maxLength={mode === "ask" || mode === "sandbox" ? 1800 : 256}
+                    maxLength={mode === "ask" || mode === "sandbox" || fixMode ? 1800 : 256}
                     placeholder={
                       mode === "ask"
                         ? "GitHub mein repo kaise banaye?"
-                        : mode === "sandbox" ? "Paste Python here · Shift+Enter for a new line" : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
+                        : mode === "sandbox" || fixMode ? "Paste Python here · Shift+Enter for a new line" : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
                     }
                     value={prompt}
-                    onChange={(e) => write(e.target.value)}
+                    onChange={(e) => { write(e.target.value); if (fixMode) updateTimeline([]); }}
                   />
                   <Button
                     variant="default"
-                    aria-label="Send request"
+                    className={auto ? "auto-submit" : undefined}
+                    aria-label={auto ? "AutoFix" : "Send request"}
                     disabled={
-                      busy || (mode !== "agent" && mode !== "sandbox" && (!cloud || !data.cloud)) || !prompt.trim() || !!err
+                      busy || (mode !== "agent" && mode !== "sandbox" && !fixMode && (!cloud || !data.cloud)) || !prompt.trim() || !!err
                     }
                   >
-                    <ArrowUp />
+                    {auto ? "AutoFix" : <ArrowUp />}
                   </Button>
                 </form>
-                {mode === "sandbox" ? (
+                {fixMode ? (
+                  <div className="fix-lang">Explanation <select aria-label="Explanation language" disabled={busy} value={language} onChange={e=>setLanguage(e.target.value)}>
+                    <option>English</option><option>Hindi</option><option>Hinglish</option>
+                  </select> · Docker first · {data.cloud ? auto ? "One approval covers up to 3 paid AI attempts" : "Confirm each OpenAI request separately" : "AI off"} · Remove secrets before pasting. No file edits.</div>
+                ) : mode === "sandbox" ? (
                   <small>Local Docker · Syntax only · 1,800 characters / 4 KiB · No repository access</small>
                 ) : mode === "agent" ? (
                   <small>Local only · Up to two Git checks · Confirm each step. Cancel to stop.</small>
@@ -651,7 +680,7 @@ function App() {
                       <summary>
                         <span>
                           {r.events.find((e) => e.operation)?.operation ||
-                            (r.events.some((e) => e.kind === "SANDBOX") ? "Sandbox" : "Session")}{" "}
+                            (r.events.some(e => e.kind === "SAFEFIX") ? "SafeFix" : r.events.some((e) => e.kind === "SANDBOX") ? "Sandbox" : "Session")}{" "}
                           · {r.id.slice(0, 7)}
                         </span>
                         <time>{new Date(r.time).toLocaleString()}</time>
@@ -684,7 +713,7 @@ function App() {
         </motion.section>
       </main>
       <dialog
-        ref={modal}
+        className={typeof plan?.preview === "object" ? "fix-modal" : ""} ref={modal}
         onCancel={(e) => {
           e.preventDefault();
           decide(false);
@@ -692,18 +721,18 @@ function App() {
       >
         <h2>
           <ShieldCheck />
-          Review command
+          {fixMode ? "SafeFix review" : "Review command"}
         </h2>
-        <pre>{plan?.preview}</pre>
+        {typeof plan?.preview === "object" ? <FixReview value={plan.preview}/> : <pre>{plan?.preview}</pre>}
         <p>
-          Confirmation expires after 60 seconds. {mode === "sandbox"
+          Confirmation expires after 60 seconds. {auto ? "Applies only to this run." : fixMode ? "Only approve the displayed step." : mode === "sandbox"
             ? "Sandbox policy checks the image and input limits."
             : "The Safety Engine will evaluate this request."}
         </p>
         <div className="flex gap-3 justify-end">
-          <Button onClick={() => decide(false)}>Cancel</Button>
+          <Button onClick={() => decide(false)}>{typeof plan?.preview === "object" ? "Reject" : "Cancel"}</Button>
           <Button variant="default" onClick={() => decide(true)}>
-            Confirm and check
+            {typeof plan?.preview === "object" ? "Accept" : auto ? data?.cloud ? "Allow AutoFix + OpenAI" : "Check locally" : typeof plan?.preview === "string" && plan.preview.startsWith("Send original") ? "Send to OpenAI" : "Confirm and check"}
           </Button>
         </div>
       </dialog>
