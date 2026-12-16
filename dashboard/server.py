@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
+from codeguard.modules.code_intelligence import inspect_code
 from codeguard.modules.repository_doctor import inspect_repository
 from codeguard.security.inventory import identity, label
 from codeguard.core.context import canonicalize_root
@@ -135,7 +136,7 @@ def create_app(controller, key, guard=None):
         h = request.headers
         if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
                 or (request.method != "GET" and not (
-                    request.method == "POST" and request.url.path == "/api/inventory"
+                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence")
                     and h.get("origin") == ORIGIN))):
             return Response(status_code=403)
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
@@ -150,6 +151,7 @@ def create_app(controller, key, guard=None):
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
         return response
 
+    @app.post("/api/code-intelligence")
     @app.post("/api/inventory")
     async def inventory(request: Request):
         if request.url.query or request.headers.get("content-length", "0") != "0":
@@ -164,6 +166,8 @@ def create_app(controller, key, guard=None):
             if not busy.acquire(blocking=False):
                 return Response(status_code=409)
             try:
+                if request.url.path == "/api/code-intelligence":
+                    return inspect_code(scan_root, expected)
                 return inspect_repository(scan_root, expected)
             except (ValueError, OSError):
                 return Response(status_code=403)
