@@ -164,21 +164,25 @@ class Reader:
                 if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
                     raise PermissionError
                 self.files_seen = True
-                if name not in MARKERS:
-                    if path.suffix.lower() in SUFFIX:
-                        visit(loc, path.suffix.lower(), None)
-                    continue
-                visit(loc, name, None)
-                if name not in PARSE:
-                    continue
-                size = meta.st_size
-                if self.attempts >= MANIFESTS or size > PER_FILE or self.used + size > TOTAL:
-                    self.omitted.add(f"{path.relative_to(root).as_posix()} · input limit")
-                    continue
-                self.used += size
-                self.attempts += 1
-                data = read_manifest(path, parent, meta, size)
-                self.read += 1
-                visit(loc, name, data)
+                self.process(path, parent, meta, loc, visit)
             except (OSError, ValueError, OverflowError):
                 self.omitted.add(f"{loc} · unsafe, changed or inaccessible entry")
+
+    def process(self, path, parent, meta, loc, visit):
+        name = path.name
+        if name not in MARKERS:
+            if path.suffix.lower() in SUFFIX:
+                visit(loc, path.suffix.lower(), None)
+            return
+        visit(loc, name, None)
+        if name not in PARSE:
+            return
+        size = meta.st_size
+        if self.attempts >= MANIFESTS or size > PER_FILE or self.used + size > TOTAL:
+            self.omitted.add(f"{(name if loc == '.' else loc + '/' + name)} · input limit")
+            return
+        self.used += size
+        self.attempts += 1
+        data = read_manifest(path, parent, meta, size)
+        self.read += 1
+        visit(loc, name, data)

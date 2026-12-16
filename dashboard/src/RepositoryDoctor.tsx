@@ -1,4 +1,5 @@
-import { useState } from "react";
+import CodeIntelligence, { type Analysis } from "./CodeIntelligence";
+import { useEffect, useRef, useState } from "react";
 import { ScanLine, FolderTree, RefreshCw } from "lucide-react";
 import "./doctor.css";
 
@@ -33,40 +34,66 @@ export default function RepositoryDoctor({project, token, online}: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [stamp, setStamp] = useState("");
-  async function scan() {
+  const [analysis, setAnalysis] = useState<Analysis>();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setReport(undefined);
+    setAnalysis(undefined);
+    setBusy(false);
+    setError("");
+    setStamp("");
+    return () => { request.current?.abort(); };
+  }, [project, token, online]);
+  async function scan(code: boolean) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const {signal} = controller;
+    setAnalysis(undefined);
     setReport(undefined);
     setError("");
     setBusy(true);
     try {
-      const response = await fetch("/api/inventory", {
+      const response = await fetch(code ? "/api/code-intelligence" : "/api/inventory", {
+        signal,
         method: "POST", headers: {Authorization: "Bearer " + token}, cache: "no-store",
       });
+      if (signal.aborted) return;
       if (response.status === 403) return setError("Scan denied. Check the local session and project root.");
       if (response.status === 409) return setError("Another operation is running. Retry when it finishes.");
       if (!response.ok) throw Error();
-      const result: Report = await response.json();
+      const payload = await response.json();
+      if (signal.aborted) return;
+      const result: Report = code ? payload.inventory : payload;
+      if (code && payload.schema_version !== 1) throw Error();
       if (result.project !== project) throw Error();
+      if (code) setAnalysis(payload);
       setReport(result);
       setStamp(new Date().toLocaleTimeString());
     } catch {
-      setError("Scan failed. Check the local server and retry.");
+      if (!signal.aborted) setError("Scan failed. Check the local server and retry.");
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
   return <div className="doctor">
     <div className="doc-head">
       <div><small>LOCAL PROJECT · READ ONLY</small><h2>{project}</h2>
-        <p>Inspect manifests and filenames locally. No scripts, uploads or edits.</p></div>
-      <button onClick={scan} disabled={busy || !online}>
+        <p>Inspect inventory or analyze Python source locally. No scripts, uploads or edits.</p></div>
+      <div className="ci-actions">
+      <button className="ci-secondary" onClick={() => scan(false)} disabled={busy || !online}>
         {busy ? <RefreshCw className="animate-spin"/> : <ScanLine/>}
         {busy ? "Scanning…" : stamp || error ? "Rescan" : "Scan repository"}
       </button>
+      <button onClick={() => scan(true)} disabled={busy || !online}>
+        {analysis ? "Reanalyze" : "Analyze code"}
+      </button></div>
     </div>
     <div aria-live="polite">{error || (busy && "Checking local evidence…")}</div>
     {report && online && <>
+      {analysis && <CodeIntelligence data={analysis} locations={report.components.map(c => c.location)}/>}
       <div role="status" className={report.status === "partial" ? "doc-warn" : ""}>
-        <strong>{captions[report.status]}</strong> · Snapshot at {stamp} · Rescan after changes
+        Inventory · <strong>{captions[report.status]}</strong> · Snapshot at {stamp} · Rescan after changes
       </div>
       <div className="doc-stats">
         {Object.entries({"Entries seen": report.entries, Components: report.components.length,

@@ -1,0 +1,10 @@
+.ci h3 {font-size:15px;font-weight:650;margin:18px 0 8px}
+.ci section {max-height:350px;overflow:auto;margin-bottom:16px}
+.ci-row {display:grid;grid-template-columns:1fr 1fr minmax(100px,.55fr);gap:14px;border-top:1px solid var(--edge);padding:12px 0;font-size:14px;align-items:center}
+.ci-row small {display:block}
+.ci .ci-ok,.ci button {color:var(--mint)}
+.ci-tools,.ci-actions {display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+.ci-tools select,.ci-tools input,.ci button,.doc-head .ci-secondary {border:1px solid var(--edge);border-radius:9px;padding:10px;background:#101619;color:var(--mint);max-width:100%}
+.ci-tools input {flex:1;min-width:min(200px,100%);color:inherit}
+.ci :focus-visible {outline:2px solid var(--mint)}
+@media(max-width:720px){.ci-row {grid-template-columns:1fr;gap:6px}}
