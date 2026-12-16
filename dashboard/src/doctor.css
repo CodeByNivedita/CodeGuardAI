@@ -1,0 +1,16 @@
+.doctor { display:grid; gap:14px; overflow-wrap:anywhere; margin-top:22px }
+.doc-head,.doc-card,.doc-stats>div,.doctor details { border:1px solid var(--edge); border-radius:14px; padding:18px; background:#101619 }
+.doc-head,.doc-tags,.doc-head button { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.doc-head { justify-content:space-between; background:linear-gradient(115deg,#15322c,#101619 80%); padding:24px }
+.doc-head button { background:var(--mint); color:#081812; border-radius:9px; padding:11px 16px; font-weight:650 }
+.doctor h2 { margin:6px 0; font-size:19px; gap:9px }
+.doctor p,.doctor small { color:var(--dim); margin:0 }
+.doc-head small { color:var(--mint); letter-spacing:.1em }
+.doc-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px }
+.doc-tags { margin:14px 0 }
+.doc-tags span { background:#17332c; color:var(--mint); border-radius:7px; padding:5px 10px }
+.doctor details { padding:12px; max-height:360px; overflow:auto; margin-top:10px }
+.doctor summary { font-weight:600 }
+.doc-row { display:grid; grid-template-columns: 1fr 1fr 2fr; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid var(--edge) }
+.doc-warn { color:#ffcf8a }
+@media(max-width:600px){.doc-row {grid-template-columns:1fr}.doc-head {padding:16px}}
