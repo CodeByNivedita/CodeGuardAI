@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
 from codeguard.core.orchestrator import Orchestrator, Outcome
+from codeguard.modules.sandbox_guard import run_sandbox
 from codeguard.modules.agent_core import run_agent
 from codeguard.llm import Settings
 from codeguard.modules.command_guard import CommandGuard
@@ -27,7 +28,7 @@ TEMPLATES = {"status": ("git", "status"), "branch": ("git", "branch", "--show-cu
 
 class Turn(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    mode: Literal["ask", "do", "status", "branch", "clear", "agent"]
+    mode: Literal["ask", "do", "status", "branch", "clear", "agent", "sandbox"]
     text: str = Field(max_length=1800, default="")
     cloud: bool = False
     chat: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -35,6 +36,10 @@ class Turn(BaseModel):
 
     @model_validator(mode="after")
     def check_scope(self):
+        if self.mode == "sandbox":
+            if self.cloud or self.chat or self.share_history:
+                raise ValueError("Local snippet only")
+            return self
         if len(self.text) > 256 and not (self.mode == "ask" and self.chat):
             raise ValueError("Only developer questions may use longer input.")
         if self.mode not in ("ask", "clear") and (self.chat or self.share_history):
@@ -171,6 +176,8 @@ def create_app(controller, key, guard=None):
                 if req.mode == "clear":
                     conversations.pop(req.chat, None)
                     return Outcome("SUCCESS", reason="Conversation cleared.")
+                if req.mode == "sandbox":
+                    return run_sandbox(req.text, controller, confirm=confirm, emit=activity)
                 if req.mode == "agent":
                     return run_agent(req.text, controller, confirm=confirm, emit=activity)
                 if req.mode in TEMPLATES:

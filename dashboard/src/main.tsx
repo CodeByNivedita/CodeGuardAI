@@ -208,7 +208,8 @@ function App() {
     if (socket.current || err) return;
     const fixed = ["status", "branch"].includes(action);
     const clearing = action === "clear";
-    const agent = action === "agent";
+    const sandbox = action === "sandbox";
+    const agent = action === "agent" || sandbox;
     if (!clearing && !fixed && (!prompt.trim() || (!agent && (!cloud || !data?.cloud))))
       return;
     const ws = new WebSocket("ws://" + location.host + "/turn");
@@ -223,7 +224,7 @@ function App() {
             ? templates[Number(action === "branch")]
             : action === "ask"
               ? "Ask · waiting for developer advice"
-              : agent ? "Agent · local plan" : "Do · Git request"),
+              : sandbox ? "Sandbox · Python syntax" : agent ? "Agent · local plan" : "Do · Git request"),
       );
     let received = false;
     ws.onopen = () => {
@@ -231,7 +232,7 @@ function App() {
       ws.send(
         JSON.stringify({
           mode: action,
-          text: fixed || clearing ? "" : prompt.trim(),
+          text: fixed || clearing ? "" : sandbox ? prompt : prompt.trim(),
           chat: action === "ask" || clearing ? chat.current : undefined,
           share_history: action === "ask" && cloud,
           cloud: !agent && !fixed && cloud,
@@ -266,7 +267,7 @@ function App() {
         return;
       }
       if (agent) {
-        append("Agent report · " + msg.status + "\n" + msg.reason);
+        append((sandbox ? "Sandbox · " : "Agent report · ") + msg.status + "\n" + msg.reason);
         return;
       }
       if (msg.status === "BUDGET_EXHAUSTED") {
@@ -489,14 +490,14 @@ function App() {
                     : "Ask about programming, debugging or GitHub.\nDo supports Git status and current branch only."}
                   {busy ? "\n  Waiting for response…" : ""}
                 </pre>
-                {mode === "agent" && (
+                {(mode === "agent" || mode === "sandbox") && (
                   <section className="agent" aria-label="Agent activity" aria-live="polite">
-                    <strong>Agent activity · {progress ? progress.done + "/" + progress.total + " verified" : "Local planning"}</strong>
+                    <strong>{mode === "sandbox" ? "Sandbox" : "Agent activity"} · {progress ? progress.done + "/" + progress.total + " verified" : mode === "sandbox" ? "Python syntax check" : "Local planning"}</strong>
                     {progress && <progress value={progress.done} max={progress.total} />}
                     {timeline.map((item, i) => (
                       <div key={i}><b>{item.activity}</b><span>{item.detail}</span></div>
                     ))}
-                    {!busy && (
+                    {!busy && mode === "agent" && (
                       <button type="button" onClick={() => write("If on feature/agent-core, check git status")}>
                         Try a conditional check
                       </button>
@@ -515,12 +516,14 @@ function App() {
                     disabled={busy}
                     onChange={(e) => {
                       choose(e.target.value);
+                      updateTimeline([]);
                       write("");
                     }}
                   >
                     <option value="ask">Ask</option>
                     <option value="do">Do</option>
                     <option value="agent">Agent</option>
+                    <option value="sandbox">Sandbox</option>
                   </select>
                   <textarea
                     rows={2}
@@ -536,11 +539,11 @@ function App() {
                     }}
                     ref={input}
                     aria-label="Natural language request"
-                    maxLength={mode === "ask" ? 1800 : 256}
+                    maxLength={mode === "ask" || mode === "sandbox" ? 1800 : 256}
                     placeholder={
                       mode === "ask"
                         ? "GitHub mein repo kaise banaye?"
-                        : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
+                        : mode === "sandbox" ? "Paste Python here · Shift+Enter for a new line" : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
                     }
                     value={prompt}
                     onChange={(e) => write(e.target.value)}
@@ -549,13 +552,15 @@ function App() {
                     variant="default"
                     aria-label="Send request"
                     disabled={
-                      busy || (mode !== "agent" && (!cloud || !data.cloud)) || !prompt.trim() || !!err
+                      busy || (mode !== "agent" && mode !== "sandbox" && (!cloud || !data.cloud)) || !prompt.trim() || !!err
                     }
                   >
                     <ArrowUp />
                   </Button>
                 </form>
-                {mode === "agent" ? (
+                {mode === "sandbox" ? (
+                  <small>Local Docker · Syntax only · 1,800 characters / 4 KiB · No repository access</small>
+                ) : mode === "agent" ? (
                   <small>Local only · Up to two Git checks · Confirm each step. Cancel to stop.</small>
                 ) : data.cloud ? (
                   <label className="consent">
@@ -646,7 +651,7 @@ function App() {
                       <summary>
                         <span>
                           {r.events.find((e) => e.operation)?.operation ||
-                            "Session"}{" "}
+                            (r.events.some((e) => e.kind === "SANDBOX") ? "Sandbox" : "Session")}{" "}
                           · {r.id.slice(0, 7)}
                         </span>
                         <time>{new Date(r.time).toLocaleString()}</time>
@@ -691,8 +696,9 @@ function App() {
         </h2>
         <pre>{plan?.preview}</pre>
         <p>
-          Confirmation expires after 60 seconds. The Safety Engine will evaluate
-          this request.
+          Confirmation expires after 60 seconds. {mode === "sandbox"
+            ? "Sandbox policy checks the image and input limits."
+            : "The Safety Engine will evaluate this request."}
         </p>
         <div className="flex gap-3 justify-end">
           <Button onClick={() => decide(false)}>Cancel</Button>
