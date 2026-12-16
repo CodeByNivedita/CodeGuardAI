@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
 from codeguard.core.orchestrator import Orchestrator, Outcome
+from codeguard.modules.safe_fix import run_fix
 from codeguard.modules.sandbox_guard import run_sandbox
 from codeguard.modules.agent_core import run_agent
 from codeguard.llm import Settings
@@ -28,7 +29,8 @@ TEMPLATES = {"status": ("git", "status"), "branch": ("git", "branch", "--show-cu
 
 class Turn(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    mode: Literal["ask", "do", "status", "branch", "clear", "agent", "sandbox"]
+    mode: Literal["ask", "do", "status", "branch", "clear", "agent", "sandbox", "fix", "autofix"]
+    language: Literal["English", "Hindi", "Hinglish"] = "English"
     text: str = Field(max_length=1800, default="")
     cloud: bool = False
     chat: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -36,6 +38,10 @@ class Turn(BaseModel):
 
     @model_validator(mode="after")
     def check_scope(self):
+        if self.mode in ("fix", "autofix"):
+            if self.chat is not None or self.share_history or self.cloud:
+                raise ValueError("Only fresh in-turn consent is supported")
+            return self
         if self.mode == "sandbox":
             if self.cloud or self.chat or self.share_history:
                 raise ValueError("Local snippet only")
@@ -176,6 +182,9 @@ def create_app(controller, key, guard=None):
                 if req.mode == "clear":
                     conversations.pop(req.chat, None)
                     return Outcome("SUCCESS", reason="Conversation cleared.")
+                if req.mode in ("fix", "autofix"):
+                    return run_fix(req.text, req.language, controller, guard,
+                                   automatic=req.mode == "autofix", confirm=confirm, emit=activity)
                 if req.mode == "sandbox":
                     return run_sandbox(req.text, controller, confirm=confirm, emit=activity)
                 if req.mode == "agent":
