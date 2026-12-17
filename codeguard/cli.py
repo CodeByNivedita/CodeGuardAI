@@ -332,6 +332,13 @@ def _cloud_settings(cloud):
 def _command_guard(text, cloud, execute):
     from codeguard.modules.command_guard import CommandGuard
 
+    if not execute:
+        from codeguard.modules.smart_terminal import answer
+
+        result = answer(text, Path.cwd())
+        if result is not None:
+            _show_outcome(result)
+            return
     settings = _cloud_settings(cloud)
     try:
         guard = CommandGuard(settings)
@@ -347,7 +354,7 @@ def _command_guard(text, cloud, execute):
 
 @app.command()
 def ask(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
-    """Suggest one read-only Git command without executing it."""
+    """Show local repository evidence or suggest a read-only Git command."""
     _command_guard(text, cloud, False)
 
 
@@ -359,10 +366,10 @@ def do(text: str, cloud: bool = typer.Option(False, "--cloud", help="Send filter
 
 @app.command()
 def shell(cloud: bool = typer.Option(False, "--cloud", help="Send filtered text to OpenAI.")):
-    """Start an interactive Git assistant. Bare requests only suggest commands."""
+    """Start Smart Terminal. Bare requests provide advice without execution."""
     from codeguard.modules.intelligent_shell import interact
 
-    settings = _cloud_settings(cloud)
+    settings = _cloud_settings(cloud) if cloud else None
     if not _interactive():
         typer.echo("Interactive terminal required.", err=True)
         raise typer.Exit(3)

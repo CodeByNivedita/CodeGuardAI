@@ -40,7 +40,7 @@ def run(lines="", cloud=True):
 
 
 def test_opt_in_and_terminal(send, monkeypatch):
-    assert run("status\n", False).exit_code == 3
+    assert "Git requests require --cloud" in run("do status\n", False).output
     monkeypatch.setattr(cli, "_interactive", lambda: False)
     assert run("do status\nabc123\n").exit_code == 3
     send.assert_not_called()
