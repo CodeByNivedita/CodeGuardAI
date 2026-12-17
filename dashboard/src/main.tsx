@@ -161,6 +161,8 @@ function App() {
     [loading, refresh] = useState(true);
   const auto = mode === "autofix";
   const fixMode = auto || mode === "fix";
+  const [repoResult, setRepoResult] = useState("");
+  const [repoBusy, setRepoBusy] = useState(false);
   const chat = useRef(crypto.randomUUID().replaceAll("-", ""));
   const socket = useRef<WebSocket | null>(null),
     input = useRef<HTMLTextAreaElement>(null),
@@ -218,14 +220,17 @@ function App() {
     const sandbox = action === "sandbox";
     const fix = action === "fix" || action === "autofix";
     const agent = fix || action === "agent" || sandbox;
-    if (!clearing && !fixed && (!prompt.trim() || (!agent && (!cloud || !data?.cloud))))
+    const repo = action === "repo";
+    if (!clearing && !fixed && (!prompt.trim() || (!repo && !agent && (!cloud || !data?.cloud))))
       return;
+    setRepoResult("");
+    setRepoBusy(repo);
     const ws = new WebSocket("ws://" + location.host + "/turn");
     socket.current = ws;
     wait(true);
     updateTimeline([]);
     const append = (line: string) => log((old) => [...old.slice(-19), line]);
-    if (!clearing)
+    if (!clearing && !repo)
       append(
         "❯ " +
           (fixed
@@ -244,7 +249,7 @@ function App() {
           text: fixed || clearing ? "" : sandbox || fix ? prompt : prompt.trim(),
           chat: action === "ask" || clearing ? chat.current : undefined,
           share_history: action === "ask" && cloud,
-          cloud: !agent && !fixed && cloud,
+          cloud: !repo && !agent && !fixed && cloud,
         }),
       );
     };
@@ -265,6 +270,10 @@ function App() {
         return;
       }
       received = true;
+      if (repo) {
+        setRepoResult([msg.reason, msg.stdout].filter(Boolean).join("\n") || msg.status);
+        return;
+      }
       if (clearing && msg.status === "SUCCESS") {
         chat.current = crypto.randomUUID().replaceAll("-", "");
         log([]);
@@ -307,14 +316,30 @@ function App() {
     };
     ws.onclose = () => {
       if (!received && fix) updateTimeline([{activity:"Offline", detail:"Connection closed. Check History.", done:0, total:0}]);
-      if (!received)
-        append("Connection closed. Check history before retrying.");
+      if (!received) {
+        if (repo) setRepoResult("Repository advice unavailable. Try again.");
+        else append("Connection closed. Check history before retrying.");
+      }
+      setRepoBusy(false);
       socket.current = null;
       review(undefined);
       wait(false);
       load();
     };
-    if (!fix && !fixed && !clearing) write("");
+    if (!repo && !fix && !fixed && !clearing) write("");
+  }
+  function cancelRepo() {
+    const ws = socket.current;
+    if (!ws || !repoBusy) return;
+    ws.onmessage = null;
+    ws.onopen = null;
+    setRepoResult("Repository request cancelled.");
+    ws.onclose = () => {
+      socket.current = null;
+      setRepoBusy(false);
+      wait(false);
+    };
+    ws.close();
   }
   function decide(ok: boolean) {
     if (socket.current?.readyState === 1)
@@ -484,13 +509,13 @@ function App() {
                 <h2>
                   <Terminal />
                   Command center
-                  <button
+                  {mode !== "repo" && <button
                     className="right"
                     onClick={() => run("clear")}
                     disabled={busy || !logs.length}
                   >
                     New chat
-                  </button>
+                  </button>}
                 </h2>
                 <div className="quick">
                   {["Git status", "Current branch"].map((s, i) => (
@@ -504,7 +529,12 @@ function App() {
                     </Button>
                   ))}
                 </div>
-                <pre
+                {mode === "repo" ? (
+                  <section aria-label="Repository advice" aria-live="polite">
+                    <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{repoResult || (repoBusy ? "Checking local repository…" : "Ask about this project's structure, entry points, imports, or next checks.")}</pre>
+                    {repoBusy && <button type="button" onClick={cancelRepo}>Cancel request</button>}
+                  </section>
+                ) : <pre
                   ref={consoleBox}
                   className={
                     page === 1 ? "large" : logs.length ? "answered" : ""
@@ -514,7 +544,7 @@ function App() {
                     ? logs.join("\n\n")
                     : "Ask about programming, debugging or GitHub.\nDo supports Git status and current branch only."}
                   {busy ? "\n  Waiting for response…" : ""}
-                </pre>
+                </pre>}
                 {(mode === "agent" || mode === "sandbox" || fixMode) && (
                   <section className={fixMode ? "agent fix-activity" : "agent"} aria-label="Agent activity" aria-live="polite">
                     {fixMode ? <strong>{auto ? "AutoFix" : "SafeFix"} · {busy ? (plan ? "Waiting for you" : "Working…") : progress?.activity || "Python syntax only"}</strong> :
@@ -542,10 +572,12 @@ function App() {
                     disabled={busy}
                     onChange={(e) => {
                       choose(e.target.value);
+                      setRepoResult("");
                       updateTimeline([]);
                       write("");
                     }}
                   >
+                    <option value="repo">Ask repository · Local</option>
                     <option value="ask">Ask</option>
                     <option value="do">Do</option>
                     <option value="agent">Agent</option>
@@ -554,7 +586,7 @@ function App() {
                     <option value="fix">SafeFix · Manual</option>
                   </select>
                   <textarea
-                    disabled={busy && fixMode} rows={fixMode ? 5 : 2}
+                    disabled={busy && (fixMode || mode === "repo")} rows={fixMode ? 5 : 2}
                     onKeyDown={(e) => {
                       if (
                         !fixMode && e.key === "Enter" &&
@@ -571,17 +603,18 @@ function App() {
                     placeholder={
                       mode === "ask"
                         ? "GitHub mein repo kaise banaye?"
+                        : mode === "repo" ? "Where does this app start?"
                         : mode === "sandbox" || fixMode ? "Paste Python here · Shift+Enter for a new line" : mode === "agent" ? "Current branch aur git status dikhao" : "Mera Git status dikhao"
                     }
                     value={prompt}
-                    onChange={(e) => { write(e.target.value); if (fixMode) updateTimeline([]); }}
+                    onChange={(e) => { write(e.target.value); if (mode === "repo") setRepoResult(""); if (fixMode) updateTimeline([]); }}
                   />
                   <Button
                     variant="default"
                     className={auto ? "auto-submit" : undefined}
                     aria-label={auto ? "AutoFix" : "Send request"}
                     disabled={
-                      busy || (mode !== "agent" && mode !== "sandbox" && !fixMode && (!cloud || !data.cloud)) || !prompt.trim() || !!err
+                      busy || (mode !== "repo" && mode !== "agent" && mode !== "sandbox" && !fixMode && (!cloud || !data.cloud)) || !prompt.trim() || !!err
                     }
                   >
                     {auto ? "AutoFix" : <ArrowUp />}
@@ -595,6 +628,8 @@ function App() {
                   <small>Local Docker · Syntax only · 1,800 characters / 4 KiB · No repository access</small>
                 ) : mode === "agent" ? (
                   <small>Local only · Up to two Git checks · Confirm each step. Cancel to stop.</small>
+                ) : mode === "repo" ? (
+                  <small>English, Hindi or Hinglish · Try “project summary”, “local imports: codeguard/cli.py”, or “next checks”.</small>
                 ) : data.cloud ? (
                   <label className="consent">
                     <input
@@ -611,10 +646,10 @@ function App() {
                     for Ask / Do.
                   </small>
                 )}
-                <small>
+                {mode !== "repo" && <small>
                   Ask gives advice only. New chat clears context, not usage.
                   Shift + Enter for a new line.
-                </small>
+                </small>}
               </article>
             )}
             {(page === 0 || page === 3) && (

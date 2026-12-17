@@ -5,14 +5,22 @@ from time import monotonic
 
 import typer
 
+from codeguard.core.context import canonicalize_root
+from codeguard.core.orchestrator import Outcome
 from codeguard.modules.command_guard import CommandGuard
+from codeguard.modules.smart_terminal import answer
+from codeguard.security.inventory import identity
 
 HELP = """Ask in English, Hindi or Hinglish. Bare requests are suggestions only.
+  Where does this app start?
+  project ka summary batao
+  local imports: codeguard/cli.py
+  आगे क्या जाँचूँ?
   ask Which branch am I on?
   ask गिट की स्थिति बताओ
   do mera git status dikhao
   help | exit | quit
-Only Git status and current branch. Avoid sensitive text. Cloud calls may cost money."""
+Repository advice is local. Git requests require --cloud and may cost money."""
 
 
 def _line(prompt, interactive):
@@ -29,8 +37,13 @@ def _line(prompt, interactive):
 
 
 def interact(settings, controller, interactive, display):
-    end = monotonic() + settings.session_seconds
-    guard = CommandGuard(settings)
+    end = monotonic() + (settings.session_seconds if settings is not None else 600)
+    guard = CommandGuard(settings) if settings is not None else None
+    try:
+        root = canonicalize_root(controller.root)
+        expected = identity(root)
+    except (OSError, ValueError):
+        root, expected = controller.root, (-1, -1)
     typer.echo(HELP)
 
     def confirm(preview):
@@ -65,7 +78,7 @@ def interact(settings, controller, interactive, display):
         if verb in {"exit", "quit", "help", "ask", "do"}:
             if verb in {"ask", "do"}:
                 if len(parts) != 2:
-                    typer.echo("Provide a Git request.")
+                    typer.echo("Provide a request.")
                     continue
                 text = parts[1]
             elif len(parts) != 1:
@@ -79,9 +92,14 @@ def interact(settings, controller, interactive, display):
         else:
             text = line.strip()
         if verb == "do":
-            outcome = guard.do(text, controller, confirm=confirm)
+            outcome = (guard.do(text, controller, confirm=confirm) if guard else
+                       Outcome("DENIED", reason="Git requests require --cloud."))
         else:
-            outcome = guard.ask(text)
+            outcome = answer(text, root, expected, explicit=guard is None)
+            if outcome is None:
+                outcome = guard.ask(text)
+        if monotonic() >= end:
+            break
         display(outcome)
         if outcome.status not in {"SUCCESS", "INVALID_INPUT", "DENIED", "APPROVAL_DECLINED"}:
             return outcome.exit_code

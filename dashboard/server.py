@@ -22,6 +22,7 @@ from codeguard.core.orchestrator import Orchestrator, Outcome
 from codeguard.modules.safe_fix import run_fix
 from codeguard.modules.sandbox_guard import run_sandbox
 from codeguard.modules.agent_core import run_agent
+from codeguard.modules.smart_terminal import answer as repository_advice
 from codeguard.llm import Settings
 from codeguard.modules.command_guard import CommandGuard
 
@@ -33,7 +34,7 @@ TEMPLATES = {"status": ("git", "status"), "branch": ("git", "branch", "--show-cu
 
 class Turn(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    mode: Literal["ask", "do", "status", "branch", "clear", "agent", "sandbox", "fix", "autofix"]
+    mode: Literal["repo", "ask", "do", "status", "branch", "clear", "agent", "sandbox", "fix", "autofix"]
     language: Literal["English", "Hindi", "Hinglish"] = "English"
     text: str = Field(max_length=1800, default="")
     cloud: bool = False
@@ -45,6 +46,10 @@ class Turn(BaseModel):
         if self.mode in ("fix", "autofix"):
             if self.chat is not None or self.share_history or self.cloud:
                 raise ValueError("Only fresh in-turn consent is supported")
+            return self
+        if self.mode == "repo":
+            if self.cloud or self.chat or self.share_history or len(self.text) > 256:
+                raise ValueError("Local repository question only")
             return self
         if self.mode == "sandbox":
             if self.cloud or self.chat or self.share_history:
@@ -217,6 +222,10 @@ def create_app(controller, key, guard=None):
             if not busy.acquire(blocking=False):
                 return Outcome("CONFLICT", reason="Another request is active.")
             try:
+                if req.mode == "repo":
+                    if expected is None:
+                        return Outcome("DENIED", reason="Active repository unavailable.")
+                    return repository_advice(req.text, scan_root, expected, explicit=True)
                 if req.mode == "clear":
                     conversations.pop(req.chat, None)
                     return Outcome("SUCCESS", reason="Conversation cleared.")
