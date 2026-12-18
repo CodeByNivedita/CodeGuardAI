@@ -1,0 +1,167 @@
+"""Bounded, local HMAC receipts. No execution, repair or release authority."""
+import base64
+import json
+import os
+import re
+from hashlib import sha256
+from pathlib import Path
+
+from codeguard.core.orchestrator import Outcome
+from codeguard.modules import safe_patch as sp, testguard as tg
+
+FORMAT = 'codeguard.repair.v1'
+STATES = {'PROPOSAL': 'COMPLETED', 'APPLIED': 'COMPLETED', 'RESTORED': 'FAILED'}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError('Invalid evidence')
+
+
+def fingerprint(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                             allow_nan=False).encode('ascii')).hexdigest()
+
+
+def policy():
+    # Bind the installed repair rules and Docker adapter, never project modules.
+    package = Path(__file__).resolve().parents[1]
+    names = ('modules/recovery', 'modules/discovery', 'modules/safe_patch',
+             'modules/testguard', 'execution/testguard', 'execution/sandbox',
+             'execution/sandbox_snapshot', 'verification/evidence')
+    return fingerprint({n: sp.digest((package / (n + '.py')).read_bytes().replace(
+        b'\r\n', b'\n')) for n in names})
+
+
+def receipt(store, sid):
+    require(isinstance(sid, str) and re.fullmatch('[0-9a-f]{32}', sid))
+    return sp.location(store).with_name('proof-' + sid + '.json')
+
+
+def audit(store, sid, kind, attempts):
+    session = store.get_session(sid)
+    require(session.status == STATES[kind])
+    rows = store.list_events(sid, limit=200)
+    events = [e.kind for e in rows]
+    require(2 <= len(rows) < 200 and events[0] == 'START' and events[-1] == 'END')
+    sequence = ['RECOVERY', 'TESTGUARD_APPROVED', 'TESTGUARD_COMPLETE',
+                'RECOVERY_REPRODUCED', 'FIX_CONSENT']
+    if attempts == 2:
+        sequence += ['RECOVERY_APPROVED', 'RECOVERY_RETRYABLE']
+    sequence += ['RECOVERY_APPROVED', 'RECOVERY_VERIFIED']
+    if kind != 'PROPOSAL':
+        sequence += ['PATCH_APPROVED', 'PATCH_BACKUP', 'PATCH_APPLIED']
+        sequence += (['PATCH_PASSED'] if kind == 'APPLIED' else
+                     ['PATCH_FAILED', 'PATCH_RESTORE_APPROVED', 'PATCH_RESTORED'])
+    cursor = iter(events)
+    require(all(event in cursor for event in sequence))
+    require(events.count('RECOVERY_APPROVED') == attempts)
+    if kind == 'PROPOSAL':
+        require(not any(e.startswith('PATCH_') for e in events))
+    usage = [e.usage for e in rows if e.usage is not None]
+    return dict(events=fingerprint([e.model_dump() for e in rows]),
+                session=fingerprint(session.model_dump()), finished_ms=session.updated_at,
+                approvals=[[e.sequence, e.kind] for e in rows
+                           if e.kind.endswith('_APPROVED') or e.kind == 'FIX_CONSENT'],
+                usage=[u.model_dump() for u in usage])
+
+
+def build(plan, data, report, identity, rules):
+    """Rebuild both content digests and validate exact single-file replacement."""
+    manifest, paths, payload = plan
+    old, checks, line = json.loads(payload)
+    new, nodes, number = json.loads(data)
+    require(checks == nodes == manifest['checks'] and line == number == manifest['expected_line'])
+    require(len(checks) >= 2 and len(set(checks)) == len(checks))
+    require([p for p, _ in old] == list(paths) and len(old) == len(new))
+    index = paths.index(report['file'])
+    require(all(row == new[i] for i, row in enumerate(old) if i != index))
+    require(old[index][0] == new[index][0] and old[index] != new[index])
+    require(all(c.split('::')[0] != report['file'] for c in checks))
+    base, candidate = fingerprint([old, []]), fingerprint([new, []])
+    require(base == manifest['snapshot'] and base != candidate)
+    before, after = [sp.digest(base64.b64decode(rows[index][1], validate=True))
+                     for rows in (old, new)]
+    baseline = report['baseline']
+    attempts = report['attempts']
+    require(1 <= len(attempts) <= 2 and attempts[-1]['snapshot'] == candidate)
+    require(baseline['status'] == 'REPRODUCED' and baseline['exit'] == 1
+            and baseline['results'] == ['EXPECTED'] + ['PASS'] * (len(checks)-1))
+    passed = attempts[-1]['result']
+    require(passed['status'] == 'PASSED' and passed['exit'] == 0
+            and passed['results'] == ['PASS'] * len(checks))
+    for result in [baseline] + [a['result'] for a in attempts]:
+        require('cleanup_unknown' not in result and all(
+            result[k] == baseline[k] for k in ('python', 'pytest')))
+    require(rules == policy())
+    return dict(format=FORMAT, base=base, candidate=candidate, before=before, after=after,
+                patch=fingerprint([report['file'], before, after]), root=fingerprint(identity),
+                tests=fingerprint([row for i, row in enumerate(old) if i != index]),
+                config=fingerprint([checks, line]), checks=len(checks), assertion_line=line,
+                runner=manifest['runner'], image=fingerprint(manifest['image']), policy=rules,
+                python=passed['python'], pytest=passed['pytest'], baseline='REPRODUCED',
+                candidate_result='PASSED', attempts=len(attempts),
+                results=fingerprint([report.get('observation'), baseline, attempts]))
+
+
+def current(store, record):
+    root = store.project
+    identity = tg.identity(root)
+    require(record['root'] == fingerprint(identity))
+    require(record['policy'] == policy() and record['runner'] == tg.RUNNER)
+    require(record['image'] == fingerprint(os.environ.get('CODEGUARD_TESTGUARD_IMAGE')))
+    require(not os.path.lexists(sp.location(store)))
+    snap = tg.capture(root, identity)
+    wanted = record['candidate'] if record['kind'] == 'APPLIED' else record['base']
+    require(not snap.omitted and snap.digest == wanted and tg.identity(root) == identity)
+
+
+def persist(store, sid, kind, evidence, report):
+    record = dict(evidence, sid=sid, project=store.project_key, kind=kind,
+                  audit=audit(store, sid, kind, evidence['attempts']))
+    if kind != 'PROPOSAL':
+        require(report['patch']['before'] == record['before']
+                and report['patch']['after'] == record['after'])
+        if kind == 'APPLIED':
+            require(report['post'] == report['attempts'][-1]['result'])
+        record.update(post=fingerprint(report['post']),
+                      post_check='PASSED' if kind == 'APPLIED' else 'NOT_VERIFIED')
+    current(store, record)
+    path = receipt(store, sid)
+    require(not os.path.lexists(path) and not os.path.lexists(path.with_suffix('.key')))
+    sealed = sp.seal(path, record, create=True)
+    require(len(sealed) < 8192)
+    with open(path, 'xb', opener=lambda p, flags: os.open(p, flags, 0o600)) as stream:
+        sp.write(stream, sealed)
+    sp.sync(path.parent)
+    require(sp.load(path) == record)
+    return fingerprint(record)
+
+
+def verify(controller, sid):
+    """Check a historical record against the observed workspace without rerunning tests."""
+    try:
+        store = controller.store
+        path = receipt(store, sid)
+        record = sp.load(path)
+        kind = record['kind']
+        require(record['format'] == FORMAT and record['sid'] == sid and kind in STATES
+                and record['project'] == store.project_key and controller.root == store.project)
+        require(record['audit'] == audit(store, sid, kind, record['attempts']))
+    except Exception:
+        return Outcome('INCONCLUSIVE', reason='Proof missing, invalid or audit unavailable.')
+    try:
+        current(store, record)
+    except Exception:
+        return Outcome('CONFLICT', sid, 'Proof stale or current scope unavailable. Reverify.')
+    summary = {k: record[k] for k in ('format', 'kind', 'base', 'candidate', 'patch', 'tests',
+               'config', 'policy', 'checks', 'assertion_line', 'baseline', 'candidate_result',
+               'python', 'pytest', 'attempts')}
+    summary.update(receipt=fingerprint(record), post_check=record.get('post_check', 'NOT_RUN'),
+                   approvals=record['audit']['approvals'], finished_ms=record['audit']['finished_ms'],
+                   usage=record['audit']['usage'])
+    meaning = {'PROPOSAL': 'Base matches. Candidate tested separately, not applied.',
+               'APPLIED': 'Applied snapshot matches the successful post-check.',
+               'RESTORED': 'Original snapshot matches. Patch failed verification and was restored.'}
+    return Outcome('SUCCESS', sid, 'Local proof matches. ' + meaning[kind]
+                   + ' No fresh test run or release authorization.', stdout=json.dumps(summary, indent=2))

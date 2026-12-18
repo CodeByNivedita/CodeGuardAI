@@ -54,12 +54,26 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
     def log(kind):
         store.append_event(AuditEvent(session_id=sid, kind=kind))
 
+    def finish_proof(state, note, kind, facts, suffix=''):
+        store.finish_session(sid, state)
+        try:
+            receipt = evidence.persist(store, sid, kind, facts, report)
+        except (Exception, KeyboardInterrupt):
+            return Outcome('INCONCLUSIVE', sid, note + ' Proof unavailable. Inspect before retrying.',
+                           stdout=json.dumps(report, indent=2))
+        report['proof'] = dict(kind=kind, sha256=receipt)
+        return Outcome('SUCCESS' if state == 'COMPLETED' else state, sid,
+                       note + ' Local proof recorded.',
+                       stdout=json.dumps(report, indent=2) + suffix)
+
     def end(state, note):
         store.finish_session(sid, state)
         return Outcome('SUCCESS' if state == 'COMPLETED' else state, sid, note,
                        stdout=json.dumps(report, ensure_ascii=False, indent=2))
 
     try:
+        from codeguard.verification import evidence
+        rules = evidence.policy()
         log('RECOVERY')
         automatic = file is None
         if automatic:
@@ -226,15 +240,19 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                            'Runtime or cleanup unconfirmed.')
             if (result['status'] == 'PASSED' and result['results'] == ['PASS'] * len(checks)
                     and result['exit'] == 0):
+                facts = evidence.build(plan, data, report, identity, rules)
                 log('RECOVERY_VERIFIED')
                 current()
                 if apply:
                     state, note = publish(root, store, sid, binding, plan, data, digest,
                                           result, current, confirm, log, report, language, deadline)
+                    if state == 'COMPLETED':
+                        return finish_proof(state, note, 'APPLIED', facts)
+                    if state == 'FAILED' and 'post' in report:
+                        return finish_proof(state, note, 'RESTORED', facts)
                     return end(state, note)
-                store.finish_session(sid, 'COMPLETED')
-                return Outcome('SUCCESS', sid, 'Protected checks passed. Proposal only.',
-                               stdout=json.dumps(report, indent=2) + '\n' + preview['hypothesis'] + '\n' + diff)
+                return finish_proof('COMPLETED', 'Protected checks passed. Proposal only.',
+                                    'PROPOSAL', facts, '\n' + preview['hypothesis'] + '\n' + diff)
             if (result['status'] != 'REPRODUCED' or result['results'] != expected or result['exit'] != 1):
                 return end('INCONCLUSIVE', 'Candidate rejected. See protected results.')
             log('RECOVERY_RETRYABLE')
