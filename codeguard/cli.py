@@ -381,5 +381,13 @@ def shell(cloud: bool = typer.Option(False, "--cloud", help="Send filtered text 
     raise typer.Exit(code)
 
 
+@app.command("sandbox-snapshot")
+def sandbox_snapshot():
+    """Review and compile a bounded Python snapshot in local Docker."""
+    from codeguard.modules.sandbox_snapshot import run_snapshot
+
+    _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
+
+
 if __name__ == "__main__":
     app()
