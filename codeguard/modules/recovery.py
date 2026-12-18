@@ -76,6 +76,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         rules = evidence.policy()
         log('RECOVERY')
         automatic = file is None
+        validate = signature
+        nested = False
         if automatic:
             from codeguard.modules.discovery import inspect_fixture
             if (language not in LANGUAGES or not safe(goal) or len(goal) > 300
@@ -84,14 +86,20 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             root = tg.canonicalize_root(controller.root)
             identity = tg.identity(root)
             progress('Scanning reviewed fixture without importing it...')
-            inventory = inspect_fixture(root, identity)
+            inventory = inspect_fixture(root, identity, goal)
             scope, request = inventory
+            nested = 'owners' in scope
+            from codeguard.modules.repository_repair import TOPICS
+            if not nested and goal in (v[2] for v in TOPICS.values()):
+                return end('DENIED', 'Requested package operation unavailable.')
+            if nested:
+                from codeguard.modules.repository_repair import signature as validate
             report['discovery'] = scope
 
             def unchanged():
                 if monotonic() >= deadline:
                     raise TimeoutError
-                if inspect_fixture(root, identity) != inventory:
+                if inspect_fixture(root, identity, goal) != inventory:
                     raise FileExistsError
 
             log('TESTGUARD')
@@ -118,12 +126,14 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             log('TESTGUARD_COMPLETE')
             file = scope['file']
             target = scope['checks'][rows.index('ASSERT')]
+            if nested and scope['owners'][target] != file:
+                return end('DENIED', 'Failure outside requested module. No repair attempted.')
             line = scope['assertions'][target]
             protected = [c for c in scope['checks'] if c != target]
             protect = ','.join(protected)
             progress(f'Confirming {target} at line {line} with {len(protected)} protected checks...')
         if (not protect or language not in LANGUAGES or not safe(goal) or len(goal) > 300
-                or not re.fullmatch('[A-Za-z][A-Za-z0-9_]*[.]py', file)
+                or (not nested and not re.fullmatch('[A-Za-z][A-Za-z0-9_]*[.]py', file))
                 or file.lower().startswith('test_') or file.lower().endswith('_test.py')):
             return end('DENIED', 'Check goal, language, implementation and protected tests.')
         if not automatic:
@@ -139,12 +149,12 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                           or paths != scope['files'] or manifest['checks'] != [target, *protected]):
             raise FileExistsError
         files, checks, _ = json.loads(payload)
-        if set(paths) != {file, *(c.split('::')[0] for c in checks)}:
+        if not nested and set(paths) != {file, *(c.split('::')[0] for c in checks)}:
             return end('DENIED', 'Use one implementation and only the reviewed test files.')
         index = paths.index(file)
         original = base64.b64decode(files[index][1], validate=True).decode('ascii')
         source = original.replace('\r\n', '\n')
-        header, initial = signature(source)
+        header, initial = validate(source)
         seen = {initial}
         report.update(manifest, file=file)
 
@@ -153,6 +163,9 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             binding = bind(root, file, store)
 
         def current():
+            if nested:
+                from codeguard.modules.repository_repair import check_layout
+                check_layout(root, identity)
             if read() != plan or (apply and bind(root, file, store) != binding):
                 raise FileExistsError
             if monotonic() >= deadline:
@@ -188,7 +201,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             report['diagnosis'] = dict(failure='AssertionError', target=target, line=line,
                                        protected=protected, function=scope['function'],
                                        expected=scope['expected_values'][target],
-                                       implementation=source.splitlines()[1].strip(),
+                                       implementation=source.splitlines()[-1].strip(),
                                        summary='Returned value failed the expected equality twice.')
             progress(json.dumps(report['diagnosis']))
             current()
@@ -197,6 +210,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                 return end('COMPLETED', 'Failure confirmed. Local diagnosis only.')
         log('RECOVERY_REPRODUCED')
         packet = dict(source=source, expected=goal, assertion_line=line, failure='AssertionError')
+        if nested:
+            packet.update(arguments=scope['inputs'][target], wanted=scope['expected_values'][target])
         if not approve('OpenAI: up to two paid proposals. Retry includes prior return expression '
                        'and unchanged failure. No test files sent.\n' + json.dumps(packet, ensure_ascii=False)):
             return end('CANCELLED', 'Cloud declined.')
@@ -210,7 +225,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             if error:
                 return end('BUDGET_EXHAUSTED' if error == 'budget_exhausted' else 'INCONCLUSIVE',
                            'Provider stopped.')
-            new_header, expr = signature(candidate.code)
+            new_header, expr = validate(candidate.code)
             if new_header != header or expr in seen or not safe(candidate.cause):
                 return end('DENIED', 'Repeated or unsupported edit.')
             seen.add(expr)
@@ -256,13 +271,15 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             if (result['status'] != 'REPRODUCED' or result['results'] != expected or result['exit'] != 1):
                 return end('INCONCLUSIVE', 'Candidate rejected. See protected results.')
             log('RECOVERY_RETRYABLE')
-            packet['failed_return'] = candidate.code.splitlines()[1]
+            packet['failed_return'] = candidate.code.splitlines()[-1]
         return end('FAILED', 'Both proposals reproduced the failure.')
     except (Exception, KeyboardInterrupt) as exc:
         state = {KeyboardInterrupt: 'INTERRUPTED', FileExistsError: 'CONFLICT',
                  TimeoutError: 'BUDGET_EXHAUSTED', ValueError: 'DENIED',
                  SyntaxError: 'DENIED'}.get(type(exc), 'INCONCLUSIVE')
         try:
+            if isinstance(exc, (ValueError, SyntaxError)):
+                return end('DENIED', 'Unsupported or ambiguous scope, settings or edit. Check package imports, tests and goal.')
             note = 'Stopped. Check snapshot, proposal, deadline and audit.'
             if apply:
                 note += ' Inspect workspace and run patch-recover if a patch is pending.'

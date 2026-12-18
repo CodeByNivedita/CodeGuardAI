@@ -7,6 +7,7 @@ from codeguard.core.orchestrator import Outcome
 from codeguard.modules.discovery import discover, inspect_fixture
 from codeguard.modules.smart_terminal import parse_question
 from codeguard.security.inventory import identity
+from codeguard.modules.repository_repair import TOPICS
 
 # The request itself never becomes a provider instruction.
 OPERATIONS = {
@@ -31,6 +32,7 @@ FORMS = {
         "{x} की गलती का सुधार दिखाओ",
         "{x} का सत्यापित सुधार लागू करो|{x} की गलती ठीक करो और लागू करो"),
 }
+OPERATIONS.update({k: (v[1], v[2]) for k, v in TOPICS.items()})
 ROUTES = {}
 for operation, (hindi, _) in OPERATIONS.items():
     for language, forms in FORMS.items():
@@ -41,18 +43,21 @@ for operation, (hindi, _) in OPERATIONS.items():
 
 SIGNAL = re.compile(
     r"\b(?:bugs?|fix(?:es|ed|ing)?|repair\w*|diagnos\w*|fail\w*|broken|errors?|"
-    r"apply|patch|addition|subtraction|multiplication|division|comparison|sahi|theek)\b"
-    r"|जोड़|घटाव|गुणा|भाग|तुलना|गलती|सुधार|बग|त्रुटि|ठीक|विफल|खराब")
+    r"discount|shipping|late fee|apply|patch|addition|subtraction|multiplication|division|comparison|sahi|theek)\b"
+    r"|छूट|शिपिंग|विलंब|जोड़|घटाव|गुणा|भाग|तुलना|गलती|सुधार|बग|त्रुटि|ठीक|विफल|खराब")
 GUIDE = ("Use one clear request, e.g. do diagnose addition. "
          "Sirf ek request dein. एक स्पष्ट अनुरोध दें।")
 
 
 def advice(root, expected, phrase):
+    topics = [k for k, (_, label, _) in TOPICS.items() if k in phrase or label in phrase]
+    topic = topics[0] if len(topics) == 1 else None
+    goal = TOPICS[topic][2] if topic else None
     try:
-        scope, payload = inspect_fixture(root, expected)
+        scope, payload = inspect_fixture(root, expected, goal)
         files = dict(json.loads(payload)[0])
         source = base64.b64decode(files[scope["file"]]).decode("ascii")
-        expression = source.splitlines()[1].strip()
+        expression = source.splitlines()[-1].strip()
         hint = ""
         for name, (label, example) in OPERATIONS.items():
             if name in phrase or label in phrase:
@@ -62,6 +67,10 @@ def advice(root, expected, phrase):
                     f"Static expression: {expression}.{hint}")
     except (ValueError, SyntaxError, OSError, RuntimeError, RecursionError):
         evidence = "No supported local evidence. Check the fixture and TestGuard settings."
+    if topic:
+        if re.search("[ऀ-ॿ]", phrase):
+            return evidence + " विफलता की पुष्टि नहीं हुई। do " + TOPICS[topic][1] + " की जाँच करो"
+        return evidence + " Failure unconfirmed. No tests run. Example: do diagnose " + topic
     if re.search("[ऀ-ॿ]", phrase):
         return evidence + " विफलता की पुष्टि नहीं हुई। जाँच के लिए लिखें do जोड़ की जाँच करो"
     if re.search(r"\b(ka|karo|kyu|kyun|hai|dikhao)\b", phrase):
@@ -84,6 +93,7 @@ def route(text, execute, root, expected, controller, guard, confirm, progress):
     if identity(root) != expected:
         return Outcome("CONFLICT", reason="Project changed. Reopen the shell.")
     progress(f"{lang} / {op} / {stage} | One module, 2-32 tests, one reproducible failure.")
-    return discover(controller, "Correct the " + op + " operation.", lang,
+    goal = TOPICS[op][2] if op in TOPICS else "Correct the " + op + " operation."
+    return discover(controller, goal, lang,
                     planner=None if stage == "diagnose" else guard,
                     apply=stage == "apply", confirm=confirm, progress=progress)
