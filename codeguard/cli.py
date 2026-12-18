@@ -391,14 +391,21 @@ def sandbox_snapshot():
 
 @app.command("recovery-agent")
 def recovery_agent(file: str, target: str, line: int, protect: str, goal: str,
-                   language: str = "English", cloud: bool = False):
+                   language: str = "English", cloud: bool = False, apply: bool = False):
     """Review a Python behavior repair on a disposable TestGuard fixture."""
     from codeguard.llm import Planner
     from codeguard.modules.recovery import recover
 
     planner = Planner(_cloud_settings(cloud))
     _show_outcome(recover(Orchestrator(Path.cwd()), planner, file, target, line,
-                          protect, goal, language, confirm=_confirm_plan))
+                          protect, goal, language, confirm=_confirm_plan, apply=apply))
+
+
+@app.command("patch-recover")
+def patch_recover():
+    """Inspect an interrupted patch and optionally restore the exact backup."""
+    from codeguard.modules.safe_patch import resume
+    _show_outcome(resume(Orchestrator(Path.cwd()), _confirm_plan))
 
 
 @app.command("test-guard")
