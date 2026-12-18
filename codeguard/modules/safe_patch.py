@@ -261,7 +261,7 @@ def replace(stage, target, mark):
         api.CloseHandle(handle)
 
 
-def swap(root, path, record, data, guard, restore=False):
+def swap(root, path, record, data, guard, restore=False, *, journal=None):
     target = root / record['file']
     old, new = ('after', 'restored') if restore else ('before', 'after')
     with pinned(root, record['root'], record['file']):
@@ -287,8 +287,11 @@ def swap(root, path, record, data, guard, restore=False):
             mark = stamp(stage)
             check(mark[3] == record[old][3] and mark[-1] == digest(data))
             record[new] = mark
-            save(path, record)
-            check(load(path) == record)
+            envelope = record if journal is None else journal
+            if journal is not None:
+                journal['stage'] = [stage.name, mark]
+            save(path, envelope)
+            check(load(path) == envelope)
             guard()
             validate_parent(root, record)
             with no_writers(target), no_writers(stage):
@@ -448,6 +451,9 @@ def _resume(store, controller, confirm):
             store.recover_interrupted(active.session_id)
             return Outcome('INTERRUPTED', active.session_id, 'Audit closed. Workspace unverified.')
         record = load(path)
+        if record.get('format') == 'pair-1':
+            from codeguard.modules.pair_patch import resume
+            return resume(store, root, path, record, confirm)
         policy(record['file'])
         validate_parent(root, record)
         check(list(tg.identity(root)) == record['root'])

@@ -124,7 +124,7 @@ def analyze(texts, goal):
     return file, {p: value[0] for p, value in modules.items()}, links, tuple(tests.values())
 
 
-def check_layout(root, expected):
+def check_layout(root, expected, *, stage=None):
     """Reject unreviewed project inputs, including pytest and dependency config."""
     import os
     from codeguard.security.inventory import Reader, IGNORE
@@ -135,6 +135,10 @@ def check_layout(root, expected):
                 for index, entry in enumerate(entries):
                     if index >= 2000:
                         raise ValueError
+                    if not depth and stage and entry.name == stage[0]:
+                        from codeguard.modules.safe_patch import stamp
+                        require(entry.name.startswith('.cg-') and stamp(root / entry.name) == stage[1])
+                        continue
                     if entry.name == '.git' and not depth and entry.is_dir(follow_symlinks=False):
                         continue
                     require(not entry.name.startswith('.') and entry.name.lower() not in IGNORE)
