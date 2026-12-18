@@ -26,7 +26,7 @@ def fingerprint(value):
 def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
-    names = ('modules/recovery', 'modules/discovery', 'modules/safe_patch',
+    names = ('modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
              'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
@@ -39,7 +39,7 @@ def receipt(store, sid):
     return sp.location(store).with_name('proof-' + sid + '.json')
 
 
-def audit(store, sid, kind, attempts):
+def audit(store, sid, kind, attempts, pair=False):
     session = store.get_session(sid)
     require(session.status == STATES[kind])
     rows = store.list_events(sid, limit=200)
@@ -51,7 +51,9 @@ def audit(store, sid, kind, attempts):
         sequence += ['RECOVERY_APPROVED', 'RECOVERY_RETRYABLE']
     sequence += ['RECOVERY_APPROVED', 'RECOVERY_VERIFIED']
     if kind != 'PROPOSAL':
-        sequence += ['PATCH_APPROVED', 'PATCH_BACKUP', 'PATCH_APPLIED']
+        sequence += ['PATCH_APPROVED', 'PATCH_BACKUP']
+        if not pair or kind == 'APPLIED':
+            sequence += ['PATCH_APPLIED']
         sequence += (['PATCH_PASSED'] if kind == 'APPLIED' else
                      ['PATCH_FAILED', 'PATCH_RESTORE_APPROVED', 'PATCH_RESTORED'])
     cursor = iter(events)
@@ -110,6 +112,37 @@ def build(plan, data, report, identity, rules):
                 results=fingerprint([report.get('observation'), baseline, attempts]))
 
 
+def validate_pair(payload, trials, targets, scope, baseline, results):
+    """Independently reconstruct both ablations and the exact approved union."""
+    from codeguard.modules.repository_repair import signature
+    rows, checks, lines = json.loads(payload)
+    require(len(targets) == len(set(targets)) == 2 and len(results) == len(trials) == 3)
+    require(checks == scope['checks'] and lines == [scope['assertions'][c] for c in checks])
+    require(fingerprint([rows, []]) == scope['snapshot'] and len(rows) == len(dict(rows)))
+    require(targets[1] == scope['file'] and scope['imports'][targets[1]] == targets[0])
+    final = json.loads(trials[-1])[0]
+    require([p for p, _ in rows] == [p for p, _ in final] == list(scope['files']))
+    for path in targets:
+        sp.policy(path)
+        a, b = [signature(base64.b64decode(dict(group)[path], validate=True).decode(
+            'ascii').replace('\r\n', '\n')) for group in (rows, final)]
+        require(a[0] == b[0] and a[1] != b[1])
+    require(baseline['status'] == 'PAIR_LOCATED' and baseline['exit'] == 1
+            and 'cleanup_unknown' not in baseline and len(baseline['results']) == len(checks))
+    failures = [c for c, r in zip(checks, baseline['results']) if r == 'ASSERT']
+    require(len(failures) == 2 and {scope['owners'][c] for c in failures} == set(targets)
+            and baseline['results'].count('PASS') == len(checks)-2)
+    for i, selected in enumerate((targets[:1], targets[1:], targets)):
+        expected = [new if old[0] in selected else old for old, new in zip(rows, final)]
+        require(json.loads(trials[i]) == [expected, checks, lines])
+        result = results[i]
+        require(result['results'] == ['ASSERT' if c in failures and scope['owners'][c] not in selected
+                                      else 'PASS' for c in checks])
+        require(result['exit'] == int(i < 2) and 'cleanup_unknown' not in result
+                and result['status'] == ('LOCATED' if i < 2 else 'PASSED')
+                and all(result[k] == baseline[k] for k in ('python', 'pytest')))
+
+
 def current(store, record):
     root = store.project
     identity = tg.identity(root)
@@ -117,6 +150,13 @@ def current(store, record):
     require(record['policy'] == policy() and record['runner'] == tg.RUNNER)
     require(record['image'] == fingerprint(os.environ.get('CODEGUARD_TESTGUARD_IMAGE')))
     require(not os.path.lexists(sp.location(store)))
+    if 'pair' in record:
+        require(len(record['pair']) == len(set(record['pair'])) == len(record['states']) == 2)
+        allowed = {'PROPOSAL': {'ORIGINAL'}, 'APPLIED': {'APPLIED'},
+                   'RESTORED': {'RESTORED', 'UNCHANGED'}}[record['kind']]
+        require(set(record['states']) <= allowed)
+        if record['kind'] == 'RESTORED':
+            require('RESTORED' in record['states'])
     if record['nested']:
         from codeguard.modules.repository_repair import check_layout
         check_layout(root, identity)
@@ -127,7 +167,7 @@ def current(store, record):
 
 def persist(store, sid, kind, evidence, report):
     record = dict(evidence, sid=sid, project=store.project_key, kind=kind,
-                  audit=audit(store, sid, kind, evidence['attempts']))
+                  audit=audit(store, sid, kind, evidence['attempts'], 'pair' in evidence))
     if kind != 'PROPOSAL':
         require(report['patch']['before'] == record['before']
                 and report['patch']['after'] == record['after'])
@@ -158,7 +198,7 @@ def verify(controller, sid):
             return Outcome('CONFLICT', sid, 'Earlier proof policy. Reverify.')
         require(record['format'] == FORMAT and record['sid'] == sid and kind in STATES
                 and record['project'] == store.project_key and controller.root == store.project)
-        require(record['audit'] == audit(store, sid, kind, record['attempts']))
+        require(record['audit'] == audit(store, sid, kind, record['attempts'], 'pair' in record))
     except Exception:
         return Outcome('INCONCLUSIVE', reason='Proof missing, invalid or audit unavailable.')
     try:
@@ -168,6 +208,8 @@ def verify(controller, sid):
     summary = {k: record[k] for k in ('format', 'kind', 'base', 'candidate', 'patch', 'tests',
                'config', 'policy', 'checks', 'assertion_line', 'baseline', 'candidate_result',
                'python', 'pytest', 'attempts')}
+    if 'pair' in record:
+        summary.update(pair=record['pair'], states=record['states'], trials=record['trials'])
     summary.update(receipt=fingerprint(record), post_check=record.get('post_check', 'NOT_RUN'),
                    approvals=record['audit']['approvals'], finished_ms=record['audit']['finished_ms'],
                    usage=record['audit']['usage'])

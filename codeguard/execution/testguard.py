@@ -110,6 +110,9 @@ def decode(raw, size, discovery=False):
                 status = 'UNRELATED_FAILURE'
             elif discovery and rc == 1 and size >= 2 and rows.count('ASSERT') == 1 and rows.count('PASS') == size - 1:
                 status = 'LOCATED'
+            elif (discovery == 'pair' and rc == 1 and size >= 4
+                  and rows.count('ASSERT') == 2 and rows.count('PASS') == size - 2):
+                status = 'PAIR_LOCATED'
             elif rc == 1 and rows[0] == 'EXPECTED':
                 status = 'REPRODUCED'
             elif rc == 0 and set(rows) == {'PASS'}:

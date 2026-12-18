@@ -36,7 +36,12 @@ def encode(cfg, source, language, line, attempt, previous_line=None):
                       ensure_ascii=False).encode()
 
 
-def read(data):
+class Pair(Strict):
+    helper: str = Field(min_length=1, max_length=320)
+    caller: str = Field(min_length=1, max_length=320)
+
+
+def read(data, *, pair=False):
     choices = data["choices"]
     if type(choices) is not list or len(choices) != 1:
         raise ValueError
@@ -48,6 +53,11 @@ def read(data):
             or type(msg["content"]) is not str):
         raise ValueError
     # Scan decoded fields. Escaped JSON newlines can resemble Windows paths.
+    if pair:
+        result = Pair.model_validate(provider.decode(msg["content"].encode()))
+        if not all(map(advice.safe, (result.helper, result.caller))):
+            raise ValueError
+        return result
     candidate = Candidate.model_validate(provider.decode(msg["content"].encode()))
     if not advice.safe(candidate.code) or not advice.safe(candidate.cause):
         raise ValueError

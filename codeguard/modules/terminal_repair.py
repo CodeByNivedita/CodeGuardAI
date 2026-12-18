@@ -33,6 +33,8 @@ FORMS = {
         "{x} का सत्यापित सुधार लागू करो|{x} की गलती ठीक करो और लागू करो"),
 }
 OPERATIONS.update({k: (v[1], v[2]) for k, v in TOPICS.items()})
+PAIR = "two-file discount"
+OPERATIONS[PAIR] = ("दो फ़ाइलों की छूट", "round down and cap")
 ROUTES = {}
 for operation, (hindi, _) in OPERATIONS.items():
     for language, forms in FORMS.items():
@@ -83,6 +85,12 @@ def route(text, execute, root, expected, controller, guard, confirm, progress):
     intent = ROUTES.get(phrase)
     if intent is None and (parse_question(text) or not SIGNAL.search(phrase)):
         return None  # Existing repository advice or Git policy.
+    if intent and intent[0] == PAIR and not execute:
+        return Outcome("SUCCESS", reason={
+            "English": "No tests run. Use do diagnose two-file discount.",
+            "Hinglish": "Test nahi chala. Use do two-file discount ka bug diagnose karo.",
+            "Hindi": "जाँच नहीं चली। लिखें do दो फ़ाइलों की छूट की जाँच करो"
+        }[intent[1]])
     if not execute:
         return Outcome("SUCCESS", reason=advice(root, expected, phrase))
     if not intent:
@@ -92,6 +100,9 @@ def route(text, execute, root, expected, controller, guard, confirm, progress):
         return Outcome("DENIED", reason="Proposal needs shell --cloud. For local diagnosis: do diagnose " + op)
     if identity(root) != expected:
         return Outcome("CONFLICT", reason="Project changed. Reopen the shell.")
+    if op == PAIR:
+        from codeguard.modules.coordinated import run
+        return run(controller, expected, lang, stage, guard, confirm, progress)
     progress(f"{lang} / {op} / {stage} | One module, 2-32 tests, one reproducible failure.")
     goal = TOPICS[op][2] if op in TOPICS else "Correct the " + op + " operation."
     return discover(controller, goal, lang,
