@@ -20,6 +20,8 @@ class AuditEvent(StrictModel):
     kind: Literal["CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
                   "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
                   "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
+                  "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
+                  "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE",
                   "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     usage: Usage | None = None
 
@@ -40,6 +42,8 @@ class HistoryEntry(StrictModel):
     kind: Literal["START", "POLICY", "RESULT", "END", "CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
                   "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
                   "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
+                  "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
+                  "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE",
                   "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     action_key: str | None = Field(default=None, pattern=DIGEST)
     operation: Literal["git_status", "current_branch"] | None = None

@@ -389,6 +389,18 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("recovery-agent")
+def recovery_agent(file: str, target: str, line: int, protect: str, goal: str,
+                   language: str = "English", cloud: bool = False):
+    """Review a Python behavior repair on a disposable TestGuard fixture."""
+    from codeguard.llm import Planner
+    from codeguard.modules.recovery import recover
+
+    planner = Planner(_cloud_settings(cloud))
+    _show_outcome(recover(Orchestrator(Path.cwd()), planner, file, target, line,
+                          protect, goal, language, confirm=_confirm_plan))
+
+
 @app.command("test-guard")
 def test_guard(target: str, line: int, protect: str = ""):
     """Approve pytest for a disposable project. PROTECT is a comma-separated list."""
