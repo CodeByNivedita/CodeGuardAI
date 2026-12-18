@@ -393,6 +393,14 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("proof-report")
+def proof_report(session_id: str):
+    """Check local repair evidence without running tests or requesting approval."""
+    from codeguard.verification.evidence import verify
+
+    _show_outcome(verify(Orchestrator(Path.cwd()), session_id))
+
+
 @app.command("discover-repair")
 def discover_repair(goal: str, language: str = "English", cloud: bool = False, apply: bool = False):
     """Diagnose a reviewed fixture. Use --cloud for proposals and --apply for separate review."""
