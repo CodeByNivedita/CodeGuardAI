@@ -41,7 +41,7 @@ def signature(text):
     return text.splitlines()[0], ast.dump(ret.value)
 
 
-def recover(controller, planner, file, target, line, protect, goal, language, *, confirm):
+def recover(controller, planner, file, target, line, protect, goal, language, *, confirm, apply=False):
     store = controller.store
     try:
         store.migrate()
@@ -83,8 +83,12 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         seen = {initial}
         report.update(manifest, file=file)
 
+        if apply:
+            from codeguard.modules.safe_patch import bind, publish
+            binding = bind(root, file, store)
+
         def current():
-            if read() != plan:
+            if read() != plan or (apply and bind(root, file, store) != binding):
                 raise FileExistsError
             if monotonic() >= deadline:
                 raise TimeoutError
@@ -156,6 +160,10 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                     and result['exit'] == 0):
                 log('RECOVERY_VERIFIED')
                 current()
+                if apply:
+                    state, note = publish(root, store, sid, binding, plan, data, digest,
+                                          result, current, confirm, log, report, language, deadline)
+                    return end(state, note)
                 store.finish_session(sid, 'COMPLETED')
                 return Outcome('SUCCESS', sid, 'Protected checks passed. Proposal only.',
                                stdout=json.dumps(report, indent=2) + '\n' + preview['hypothesis'] + '\n' + diff)
@@ -169,6 +177,9 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                  TimeoutError: 'BUDGET_EXHAUSTED', ValueError: 'DENIED',
                  SyntaxError: 'DENIED'}.get(type(exc), 'INCONCLUSIVE')
         try:
-            return end(state, 'Stopped. Check snapshot, proposal, deadline and audit.')
+            note = 'Stopped. Check snapshot, proposal, deadline and audit.'
+            if apply:
+                note += ' Inspect workspace and run patch-recover if a patch is pending.'
+            return end(state, note)
         except Exception:
             return Outcome('INCONCLUSIVE', sid, 'Audit incomplete.')

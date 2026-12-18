@@ -22,6 +22,8 @@ class AuditEvent(StrictModel):
                   "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
                   "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
                   "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE",
+                  "PATCH_APPROVED", "PATCH_BACKUP", "PATCH_APPLIED", "PATCH_PASSED",
+                  "PATCH_FAILED", "PATCH_RESTORE_APPROVED", "PATCH_RESTORED", "PATCH_RESUME",
                   "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     usage: Usage | None = None
 
@@ -44,6 +46,8 @@ class HistoryEntry(StrictModel):
                   "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
                   "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
                   "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE",
+                  "PATCH_APPROVED", "PATCH_BACKUP", "PATCH_APPLIED", "PATCH_PASSED",
+                  "PATCH_FAILED", "PATCH_RESTORE_APPROVED", "PATCH_RESTORED", "PATCH_RESUME",
                   "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     action_key: str | None = Field(default=None, pattern=DIGEST)
     operation: Literal["git_status", "current_branch"] | None = None
