@@ -21,6 +21,8 @@ HELP = """Ask in English, Hindi or Hinglish. Bare requests are suggestions only.
   ask गिट की स्थिति बताओ
   do mera git status dikhao
   ask Why might addition fail?
+  do diagnose discount limit
+  do discount limit ka bug diagnose karo aur verified fix dikhao
   do diagnose addition
   do addition ka bug diagnose karo aur verified fix dikhao
   do जोड़ का सत्यापित सुधार लागू करो

@@ -9,7 +9,7 @@ from pathlib import Path
 from codeguard.core.orchestrator import Outcome
 from codeguard.modules import safe_patch as sp, testguard as tg
 
-FORMAT = 'codeguard.repair.v1'
+FORMAT = 'codeguard.repair.v2'
 STATES = {'PROPOSAL': 'COMPLETED', 'APPLIED': 'COMPLETED', 'RESTORED': 'FAILED'}
 
 
@@ -27,6 +27,7 @@ def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
     names = ('modules/recovery', 'modules/discovery', 'modules/safe_patch',
+             'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
     return fingerprint({n: sp.digest((package / (n + '.py')).read_bytes().replace(
@@ -94,7 +95,12 @@ def build(plan, data, report, identity, rules):
         require('cleanup_unknown' not in result and all(
             result[k] == baseline[k] for k in ('python', 'pytest')))
     require(rules == policy())
-    return dict(format=FORMAT, base=base, candidate=candidate, before=before, after=after,
+    nested = '/' in report['file']
+    if nested:
+        scope = report['discovery']
+        require(scope['owners'][checks[0]] == report['file'] == scope['file']
+                and set(scope['checks']) == set(checks) and scope['assertions'][checks[0]] == line)
+    return dict(format=FORMAT, nested=nested, base=base, candidate=candidate, before=before, after=after,
                 patch=fingerprint([report['file'], before, after]), root=fingerprint(identity),
                 tests=fingerprint([row for i, row in enumerate(old) if i != index]),
                 config=fingerprint([checks, line]), checks=len(checks), assertion_line=line,
@@ -111,6 +117,9 @@ def current(store, record):
     require(record['policy'] == policy() and record['runner'] == tg.RUNNER)
     require(record['image'] == fingerprint(os.environ.get('CODEGUARD_TESTGUARD_IMAGE')))
     require(not os.path.lexists(sp.location(store)))
+    if record['nested']:
+        from codeguard.modules.repository_repair import check_layout
+        check_layout(root, identity)
     snap = tg.capture(root, identity)
     wanted = record['candidate'] if record['kind'] == 'APPLIED' else record['base']
     require(not snap.omitted and snap.digest == wanted and tg.identity(root) == identity)
@@ -145,6 +154,8 @@ def verify(controller, sid):
         path = receipt(store, sid)
         record = sp.load(path)
         kind = record['kind']
+        if record.get('format') == 'codeguard.repair.v1':
+            return Outcome('CONFLICT', sid, 'Earlier proof policy. Reverify.')
         require(record['format'] == FORMAT and record['sid'] == sid and kind in STATES
                 and record['project'] == store.project_key and controller.root == store.project)
         require(record['audit'] == audit(store, sid, kind, record['attempts']))

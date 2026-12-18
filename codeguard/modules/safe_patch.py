@@ -75,16 +75,44 @@ def location(store):
 
 
 def policy(file):
+    if '/' in file:
+        from codeguard.modules.repository_repair import PATH
+        check(PATH.fullmatch(file) and all(safe_name(p) and not p.startswith(('test', 'pytest'))
+                                         for p in file.split('/')))
+        file = file.split('/')[-1]
     check(safe_name(file) and re.fullmatch('[A-Za-z][A-Za-z0-9_]*[.]py', file)
           and not file.lower().startswith('test') and not file.lower().endswith('_test.py')
           and file.lower() not in ('setup.py', 'conftest.py', 'config.py', 'settings.py',
                                    'sitecustomize.py', 'usercustomize.py'))
 
 
+def ancestry(root, file):
+    chain = []
+    for name in file.split('/')[:-1]:
+        root = root / name
+        chain.append(list(tg.identity(root)))
+    return chain
+
+
+def validate_parent(root, record):
+    check(ancestry(root, record['file']) == record.get('parents', []))
+
+
+def validator(file):
+    if '/' in file:
+        from codeguard.modules.repository_repair import signature as nested_signature
+        return nested_signature
+    return signature
+
+
 def bind(root, file, store):
     policy(file)
     check(root == store.project and not os.path.lexists(location(store)))
-    return file, stamp(root / file), list(tg.identity(root))
+    parents = ancestry(root, file)
+    identity = list(tg.identity(root))
+    with pinned(root, identity, file):
+        check(ancestry(root, file) == parents)
+        return file, stamp(root / file), identity, parents
 
 
 def sync(folder):
@@ -167,15 +195,16 @@ def original(path, record):
     check(source.stat().st_size <= 2048)
     data = source.read_bytes()
     check(digest(data) == record['before'][-1])
-    signature(data.decode('ascii').replace('\r\n', '\n'))
+    validator(record['file'])(data.decode('ascii').replace('\r\n', '\n'))
     return data
 
 
 @contextmanager
-def pinned(root, identity):
+def pinned(root, identity, file):
     with ExitStack() as stack:
         parent = None
-        for part in reversed((root, *root.parents)):
+        folder = (root / file).parent
+        for part in reversed((folder, *folder.parents)):
             parent = stack.enter_context(directory(part, parent))
         check(list(tg.identity(root)) == identity)
         yield
@@ -235,7 +264,8 @@ def replace(stage, target, mark):
 def swap(root, path, record, data, guard, restore=False):
     target = root / record['file']
     old, new = ('after', 'restored') if restore else ('before', 'after')
-    with pinned(root, record['root']):
+    with pinned(root, record['root'], record['file']):
+        validate_parent(root, record)
         with tempfile.NamedTemporaryFile(dir=root, prefix='.cg-', delete=False) as stream:
             stage = type(path)(stream.name)
             inode = stage.lstat().st_ino
@@ -260,10 +290,13 @@ def swap(root, path, record, data, guard, restore=False):
             save(path, record)
             check(load(path) == record)
             guard()
+            validate_parent(root, record)
             with no_writers(target), no_writers(stage):
                 check(stamp(stage) == mark and stamp(target) == record[old])
                 replace(stage, target, mark)
-            sync(root)
+            sync(target.parent)
+            if root != target.parent:
+                sync(root)
             check(stamp(target) == mark)
         finally:
             if os.path.lexists(stage) and stage.lstat().st_ino == inode:
@@ -277,6 +310,7 @@ def restore(root, path, record, confirm, log):
     deadline = monotonic() + 120
 
     def guard():
+        validate_parent(root, record)
         check(list(tg.identity(root)) == record['root'] and stamp(target) == record['after']
               and original(path, record) == data and monotonic() < deadline)
 
@@ -302,23 +336,32 @@ def publish(root, store, *args):
 
 def _publish(root, store, sid, binding, plan, data, snapshot, result, current,
             confirm, log, report, language, report_deadline):
-    file, before, identity = binding
+    file, before, identity, parents = binding
+    policy(file)
+    validate = validator(file)
     manifest, paths, payload = plan
     files, checks, line = json.loads(payload)
     updated, nodes, number = json.loads(data)
     index = paths.index(file)
     old = base64.b64decode(files[index][1], validate=True)
     new = base64.b64decode(updated[index][1], validate=True)
+    if parents:
+        from codeguard.modules.discovery import inspect_fixture
+        scope, _ = inspect_fixture(root, tuple(identity), report['discovery']['request'])
+        check(scope == report['discovery'] and scope['file'] == scope['owners'][checks[0]] == file
+              and scope['files'] == paths and set(checks) == set(scope['checks'])
+              and scope['assertions'][checks[0]] == line)
+        check([row[0] for row in updated] == list(paths))
     files[index][1] = updated[index][1]
     check(files == updated and nodes == checks and line == number and digest(old) == before[-1]
-          and len(checks) >= 2 and set(paths) == {file, *(c.split('::')[0] for c in checks)}
+          and len(checks) >= 2 and (parents or set(paths) == {file, *(c.split('::')[0] for c in checks)})
           and snapshot == digest(json.dumps([updated, []], separators=(',', ':')).encode())
-          and signature(old.decode().replace('\r\n', '\n'))[0]
-          == signature(new.decode().replace('\r\n', '\n'))[0]
+          and validate(old.decode().replace('\r\n', '\n'))[0]
+          == validate(new.decode().replace('\r\n', '\n'))[0]
           and result['status'] == 'PASSED' and result['exit'] == 0
           and result['results'] == ['PASS'] * len(checks) and 'cleanup_unknown' not in result)
     path = location(store)
-    record = dict(sid=sid, file=file, root=identity, before=before,
+    record = dict(sid=sid, file=file, parents=parents, root=identity, before=before,
                   baseline=manifest['snapshot'], candidate=snapshot,
                   binding=digest(json.dumps(manifest, sort_keys=True).encode()))
     dest = backup(path, record)
@@ -353,6 +396,10 @@ def _publish(root, store, sid, binding, plan, data, snapshot, result, current,
     log('PATCH_APPLIED')
 
     def verify():
+        if parents:
+            from codeguard.modules.repository_repair import check_layout
+            check_layout(root, tuple(identity))
+        validate_parent(root, record)
         check(stamp(root / file) == record['after'])
         check(tg.review(root, tuple(identity), checks[0], line, ','.join(checks[1:]))
               == (dict(manifest, snapshot=snapshot), paths, data))
@@ -402,6 +449,7 @@ def _resume(store, controller, confirm):
             return Outcome('INTERRUPTED', active.session_id, 'Audit closed. Workspace unverified.')
         record = load(path)
         policy(record['file'])
+        validate_parent(root, record)
         check(list(tg.identity(root)) == record['root'])
         original(path, record)
         active = store.list_sessions(status='CREATED')
@@ -419,6 +467,7 @@ def _resume(store, controller, confirm):
         check(load(path) == record)
         record['resume'] = sid
         save(path, record)
+        validate_parent(root, record)
         mark = stamp(root / record['file'])
         if mark == record['before'] or mark == record.get('restored'):
             finish(path, record, 'ORIGINAL')

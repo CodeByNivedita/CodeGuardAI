@@ -18,32 +18,45 @@ def number(node):
     return isinstance(node, ast.Constant) and type(node.value) is int and abs(node.value) <= 9999
 
 
-def inspect_fixture(root, identity):
+def inspect_fixture(root, identity, goal=None):
     from codeguard.modules.recovery import signature
 
     snap = tg.capture(root, identity)
     require(not snap.omitted and 2 <= len(snap.paths) <= 33)
+    nested = any("/" in p for p in snap.paths)
     texts = {}
     for path, data in zip(snap.paths, json.loads(snap.contents)):
-        require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*\.py', path))
-        text = base64.b64decode(data, validate=True).decode('ascii').replace('\r\n', '\n')
+        require(nested or re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*\.py', path))
+        raw = base64.b64decode(data, validate=True).decode('ascii')
+        if nested:
+            require('\r\n' not in raw or '\n' not in raw.replace('\r\n', ''))
+        text = raw.replace('\r\n', '\n')
         require(len(text) <= 16384 and '#' not in text and '\r' not in text)
         texts[path] = text
-    file, = [p for p in texts if not p.startswith('test_')]
+    if nested:
+        from codeguard.modules.repository_repair import analyze, check_layout
+        check_layout(root, identity)
+        file, functions, links, test_paths = analyze(texts, goal)
+    else:
+        file, = [p for p in texts if not p.startswith('test_')]
+        signature(texts[file])
+        fn = ast.parse(texts[file]).body[0]
+        require(not fn.args.defaults and not fn.args.posonlyargs)
+        test_paths = [p for p in texts if p != file]
     require(not file.lower().startswith('test_') and not file.lower().endswith('_test.py')
             and file.lower() != 'conftest.py')
-    signature(texts[file])
-    fn = ast.parse(texts[file]).body[0]
-    require(not fn.args.defaults and not fn.args.posonlyargs)
+    owners, inputs = {}, {}
     lines = {}
     expected_values = {}
-    for path, text in texts.items():
-        if path == file:
-            continue
+    for path in test_paths:
+        text = texts[path]
+        owner = links[path] if nested else file
+        if nested:
+            fn = functions[owner]
         body = ast.parse(text).body
         require(len(body) >= 2)
         imp = body[0]
-        require(isinstance(imp, ast.ImportFrom) and not imp.level and imp.module == file[:-3]
+        require(isinstance(imp, ast.ImportFrom) and not imp.level and imp.module == owner[:-3].replace('/', '.')
                 and len(imp.names) == 1 and imp.names[0].name == fn.name
                 and imp.names[0].asname is None)
         for test in body[1:]:
@@ -66,9 +79,14 @@ def inspect_fixture(root, identity):
             require(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                     and call.func.id == fn.name and not call.keywords
                     and len(call.args) == len(fn.args.args) and all(map(number, call.args)))
+            owners[node] = owner
+            inputs[node] = [ast.literal_eval(a) for a in call.args]
             lines[node] = assertion.lineno
             expected_values[node] = ast.literal_eval(expected)
     require(len(lines) >= 2)
+    if nested:
+        require(list(owners.values()).count(file) >= 2)
+        fn = functions[file]
     first, *others = lines
     manifest, paths, payload = tg.review(root, identity, first, lines[first], ','.join(others))
     if manifest['snapshot'] != snap.digest or paths != snap.paths:
@@ -77,6 +95,8 @@ def inspect_fixture(root, identity):
     manifest.pop('expected_line')
     manifest.update(file=file, files=paths, assertions=lines, function=fn.name,
                     expected_values=expected_values)
+    if nested:
+        manifest.update(owners=owners, imports=links, inputs=inputs, request=goal)
     return manifest, json.dumps([files, checks, list(lines.values())]).encode()
 
 
