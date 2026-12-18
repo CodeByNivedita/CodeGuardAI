@@ -389,6 +389,19 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("discover-repair")
+def discover_repair(goal: str, language: str = "English", cloud: bool = False, apply: bool = False):
+    """Diagnose a reviewed fixture. Use --cloud for proposals and --apply for separate review."""
+    from codeguard.llm import Planner
+    from codeguard.modules.discovery import discover
+
+    if apply and not cloud:
+        raise typer.BadParameter("--apply requires --cloud and separate approval")
+    planner = Planner(_cloud_settings(True)) if cloud else None
+    _show_outcome(discover(Orchestrator(Path.cwd()), goal, language, planner=planner,
+                           confirm=_confirm_plan, apply=apply, progress=typer.echo))
+
+
 @app.command("recovery-agent")
 def recovery_agent(file: str, target: str, line: int, protect: str, goal: str,
                    language: str = "English", cloud: bool = False, apply: bool = False):

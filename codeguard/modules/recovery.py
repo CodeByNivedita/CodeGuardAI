@@ -41,7 +41,7 @@ def signature(text):
     return text.splitlines()[0], ast.dump(ret.value)
 
 
-def recover(controller, planner, file, target, line, protect, goal, language, *, confirm, apply=False):
+def recover(controller, planner, file, target, line, protect, goal, language, *, confirm, apply=False, progress=lambda message: None):
     store = controller.store
     try:
         store.migrate()
@@ -61,18 +61,69 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
 
     try:
         log('RECOVERY')
+        automatic = file is None
+        if automatic:
+            from codeguard.modules.discovery import inspect_fixture
+            if (language not in LANGUAGES or not safe(goal) or len(goal) > 300
+                    or (apply and planner is None)):
+                return end('DENIED', 'Check goal, language and repair settings.')
+            root = tg.canonicalize_root(controller.root)
+            identity = tg.identity(root)
+            progress('Scanning reviewed fixture without importing it...')
+            inventory = inspect_fixture(root, identity)
+            scope, request = inventory
+            report['discovery'] = scope
+
+            def unchanged():
+                if monotonic() >= deadline:
+                    raise TimeoutError
+                if inspect_fixture(root, identity) != inventory:
+                    raise FileExistsError
+
+            log('TESTGUARD')
+            preview = ('Trusted fixture only. Approve discovery and one confirmation run '
+                       'of these same checks in disposable Docker? Each run: 30 s, 256 MiB, '
+                       '0.5 CPU, 32 processes. No network, mounts or model charges. '
+                       'Any paid request or edit needs separate consent. Session: 300 s.\n'
+                       + json.dumps(scope, indent=2))
+            if confirm(preview) is not True:
+                return end('CANCELLED', 'Discovery declined.')
+            log('TESTGUARD_APPROVED')
+            progress('Running discovery in TestGuard...')
+            unchanged()
+            found = tg.execute(request, scope['image'], len(scope['checks']), discovery=True)
+            report['observation'] = found
+            unchanged()
+            rows = found.get('results', [])
+            if ('cleanup_unknown' in found or found['status'] != 'LOCATED'
+                    or found.get('exit') != 1 or len(rows) != len(scope['checks'])
+                    or rows.count('ASSERT') != 1 or rows.count('PASS') != len(rows)-1):
+                log('TESTGUARD_INCOMPLETE')
+                return end('INTERRUPTED' if found['status'] == 'INTERRUPTED' else 'INCONCLUSIVE',
+                           'No unique assertion with passing controls. See observation.')
+            log('TESTGUARD_COMPLETE')
+            file = scope['file']
+            target = scope['checks'][rows.index('ASSERT')]
+            line = scope['assertions'][target]
+            protected = [c for c in scope['checks'] if c != target]
+            protect = ','.join(protected)
+            progress(f'Confirming {target} at line {line} with {len(protected)} protected checks...')
         if (not protect or language not in LANGUAGES or not safe(goal) or len(goal) > 300
                 or not re.fullmatch('[A-Za-z][A-Za-z0-9_]*[.]py', file)
                 or file.lower().startswith('test_') or file.lower().endswith('_test.py')):
             return end('DENIED', 'Check goal, language, implementation and protected tests.')
-        root = tg.canonicalize_root(controller.root)
-        identity = tg.identity(root)
+        if not automatic:
+            root = tg.canonicalize_root(controller.root)
+            identity = tg.identity(root)
 
         def read():
             return tg.review(root, identity, target, line, protect)
 
         plan = read()
         manifest, paths, payload = plan
+        if automatic and (any(manifest[k] != scope[k] for k in ('snapshot', 'image', 'runner'))
+                          or paths != scope['files'] or manifest['checks'] != [target, *protected]):
+            raise FileExistsError
         files, checks, _ = json.loads(payload)
         if set(paths) != {file, *(c.split('::')[0] for c in checks)}:
             return end('DENIED', 'Use one implementation and only the reviewed test files.')
@@ -100,7 +151,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             return accepted is True
 
         log('TESTGUARD')
-        if not approve('Run all reviewed tests in disposable Docker? Trusted fixtures only. '
+        if not automatic and not approve('Run all reviewed tests in disposable Docker? Trusted fixtures only. '
                        'No network or host mounts. 30 s, 256 MiB.\n'
                        + json.dumps(dict(manifest, files=paths), indent=2)):
             return end('CANCELLED', 'Baseline declined.')
@@ -117,6 +168,19 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         expected = ['EXPECTED'] + ['PASS'] * (len(checks)-1)
         if (proof['status'] != 'REPRODUCED' or proof['results'] != expected or proof['exit'] != 1):
             return end('INCONCLUSIVE', 'Required failure was not reproduced.')
+        if automatic:
+            if any(found[k] != proof[k] for k in ('python', 'pytest')):
+                return end('INCONCLUSIVE', 'Runtime changed between runs.')
+            report['diagnosis'] = dict(failure='AssertionError', target=target, line=line,
+                                       protected=protected, function=scope['function'],
+                                       expected=scope['expected_values'][target],
+                                       implementation=source.splitlines()[1].strip(),
+                                       summary='Returned value failed the expected equality twice.')
+            progress(json.dumps(report['diagnosis']))
+            current()
+            if planner is None:
+                log('RECOVERY_REPRODUCED')
+                return end('COMPLETED', 'Failure confirmed. Local diagnosis only.')
         log('RECOVERY_REPRODUCED')
         packet = dict(source=source, expected=goal, assertion_line=line, failure='AssertionError')
         if not approve('OpenAI: up to two paid proposals. Retry includes prior return expression '
@@ -124,6 +188,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             return end('CANCELLED', 'Cloud declined.')
         log('FIX_CONSENT')
         for attempt in (1, 2):
+            current()
+            progress(f'Requesting proposal {attempt}...')
             current()
             candidate, error = planner.recover(packet, language, audit=(store, sid), consent=True)
             current()
@@ -149,6 +215,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                            + json.dumps(preview, ensure_ascii=False) + '\n' + diff):
                 return end('CANCELLED', 'Candidate declined.')
             log('RECOVERY_APPROVED')
+            current()
+            progress('Checking candidate against all reviewed tests...')
             current()
             result = tg.execute(data, manifest['image'], len(checks))
             report['attempts'].append(dict(snapshot=digest, result=result))
