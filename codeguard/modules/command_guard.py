@@ -32,6 +32,10 @@ class CommandGuard:
         self._planner = Planner(settings, send=provider.complete if send is None else send)
         self._deadline = monotonic() + settings.session_seconds
 
+    def recover(self, packet, language, *, audit, consent):
+        """Share the shell planner's call, time and spend limits."""
+        return self._planner.recover(packet, language, audit=audit, consent=consent)
+
     def suggest_fix(self, source, language, line, attempt, *, audit, consent, previous_line=None):
         return self._planner.repair(source, language, line, attempt, audit=audit, consent=consent, previous_line=previous_line)
 
