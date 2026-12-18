@@ -17,6 +17,7 @@ os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 os.dup2(1, 2)
 import pytest
 files, checks, line = json.load(sys.stdin)
+discovering = isinstance(line, list)
 root = Path(tempfile.mkdtemp(dir='/tmp'))
 os.chdir(root)
 for name, data in files:
@@ -49,12 +50,13 @@ class Reports:
             result = 'SKIPPED'
         elif report.failed:
             result = 'ERROR' if call.when != 'call' else 'OTHER'
-            if result == 'OTHER' and node == checks[0] and call.excinfo:
+            if result == 'OTHER' and node in checks and call.excinfo and (discovering or node == checks[0]):
+                location = line[checks.index(node)] if discovering else line
                 exc = call.excinfo
                 frame = exc.traceback[-1]
-                if (exc.type is AssertionError and frame.lineno + 1 == line
+                if (exc.type is AssertionError and frame.lineno + 1 == location
                         and Path(frame.path).resolve() == root / node.split('::')[0]):
-                    result = 'EXPECTED'
+                    result = 'ASSERT' if discovering else 'EXPECTED'
         phases[call.when] = result
 rc = int(pytest.main(['-c','pytest.ini','--rootdir=.', '--noconftest',
     '-p','no:cacheprovider','--assert=plain','--capture=no','-q','.'], plugins=[Reports()]))
@@ -81,13 +83,15 @@ os.write(out, json.dumps([rc,scope,results,pytest.__version__,sys.version.split(
 RUNNER = sha256(WORKER.encode()).hexdigest()
 
 
-def decode(raw, size):
+def decode(raw, size, discovery=False):
     if len(raw) > 2048:
         raise ValueError
     rc, scope, rows, pytest_version, python_version = json.loads(raw)
     if (type(rc) is not int or rc not in range(6) or type(rows) is not list
             or len(rows) != size or 'EXPECTED' in rows[1:]
-            or any(x not in ('PASS','OTHER','EXPECTED','ERROR','MISSING','SKIPPED') for x in rows)
+            or (discovery and 'EXPECTED' in rows)
+            or any(x not in ('PASS','OTHER','EXPECTED','ERROR','MISSING','SKIPPED')
+                   and not (discovery and x == 'ASSERT') for x in rows)
             or not all(re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', v)
                        for v in (pytest_version, python_version))):
         raise ValueError
@@ -104,6 +108,8 @@ def decode(raw, size):
                 status = 'SKIPPED'
             elif rc == 1 and 'OTHER' in rows:
                 status = 'UNRELATED_FAILURE'
+            elif discovery and rc == 1 and size >= 2 and rows.count('ASSERT') == 1 and rows.count('PASS') == size - 1:
+                status = 'LOCATED'
             elif rc == 1 and rows[0] == 'EXPECTED':
                 status = 'REPRODUCED'
             elif rc == 0 and set(rows) == {'PASS'}:
@@ -112,7 +118,7 @@ def decode(raw, size):
                 pytest=pytest_version, python=python_version, exit=rc)
 
 
-def execute(payload, image, size):
+def execute(payload, image, size, *, discovery=False):
     def run(call):
         name = 'codeguard-test-' + uuid4().hex
         args = ['run','--name',name,'--pull=never','--interactive','--network=none',
@@ -127,7 +133,7 @@ def execute(payload, image, size):
         try:
             proc = call(args, payload, timeout=30)
             if proc.returncode == 0:
-                result = decode(proc.stdout, size)
+                result = decode(proc.stdout, size, discovery)
         except subprocess.TimeoutExpired:
             result = dict(status='TIMEOUT')
         except KeyboardInterrupt:
