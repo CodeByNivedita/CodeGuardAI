@@ -389,5 +389,14 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("test-guard")
+def test_guard(target: str, line: int, protect: str = ""):
+    """Approve pytest for a disposable project. PROTECT is a comma-separated list."""
+    from codeguard.modules.testguard import baseline
+
+    _show_outcome(baseline(Orchestrator(Path.cwd()), target, line, protect,
+                           confirm=_confirm_plan))
+
+
 if __name__ == "__main__":
     app()
