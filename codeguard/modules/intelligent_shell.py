@@ -1,4 +1,4 @@
-"""Bounded terminal interface. CommandGuard owns all planning and dispatch."""
+"""Bounded terminal interface. Git and repair retain their own approval paths."""
 import secrets
 import sys
 from time import monotonic
@@ -9,6 +9,7 @@ from codeguard.core.context import canonicalize_root
 from codeguard.core.orchestrator import Outcome
 from codeguard.modules.command_guard import CommandGuard
 from codeguard.modules.smart_terminal import answer
+from codeguard.modules.terminal_repair import route
 from codeguard.security.inventory import identity
 
 HELP = """Ask in English, Hindi or Hinglish. Bare requests are suggestions only.
@@ -19,6 +20,11 @@ HELP = """Ask in English, Hindi or Hinglish. Bare requests are suggestions only.
   ask Which branch am I on?
   ask गिट की स्थिति बताओ
   do mera git status dikhao
+  ask Why might addition fail?
+  do diagnose addition
+  do addition ka bug diagnose karo aur verified fix dikhao
+  do जोड़ का सत्यापित सुधार लागू करो
+  Repair proposals need --cloud. Applying needs a separate review.
   help | exit | quit
 Repository advice is local. Git requests require --cloud and may cost money."""
 
@@ -56,6 +62,22 @@ def interact(settings, controller, interactive, display):
             raise KeyboardInterrupt from None
         return answer == code and interactive()
 
+    def review(preview):
+        nonlocal malformed
+        if not interactive() or monotonic() >= end or identity(root) != expected:
+            return False
+        typer.echo(preview)
+        token = secrets.token_hex(4)
+        try:
+            reply = _line(f"Type {token} for this step only (Enter cancels): ", interactive)
+        except ValueError:
+            malformed = True  # Never process a truncated suffix as another request.
+            return False
+        except EOFError:
+            return False
+        return (reply == token and interactive() and monotonic() < end
+                and identity(root) == expected)
+
     for _ in range(100):
         if monotonic() >= end:
             break
@@ -91,6 +113,16 @@ def interact(settings, controller, interactive, display):
                 return 0
         else:
             text = line.strip()
+        malformed = False
+        try:
+            repair = route(text, verb == "do", root, expected, controller, guard, review, typer.echo)
+        except (Exception, KeyboardInterrupt):
+            repair = Outcome("INCONCLUSIVE", reason="Repair stopped. Inspect audit and pending patches.")
+        if repair is not None:
+            display(repair)
+            if malformed:
+                return 2
+            continue
         if verb == "do":
             outcome = (guard.do(text, controller, confirm=confirm) if guard else
                        Outcome("DENIED", reason="Git requests require --cloud."))

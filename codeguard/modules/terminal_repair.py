@@ -1,0 +1,89 @@
+"""Closed repair vocabulary. Only a complete Do request can reach discovery."""
+import base64
+import json
+import re
+
+from codeguard.core.orchestrator import Outcome
+from codeguard.modules.discovery import discover, inspect_fixture
+from codeguard.modules.smart_terminal import parse_question
+from codeguard.security.inventory import identity
+
+# The request itself never becomes a provider instruction.
+OPERATIONS = {
+    "addition": ("जोड़", "a + b"), "subtraction": ("घटाव", "a - b"),
+    "multiplication": ("गुणा", "a * b"), "division": ("भाग", "a / b"),
+    "comparison": ("तुलना", "comparison"),
+}
+FORMS = {
+    "English": (
+        "diagnose {x}|diagnose the {x} bug|find the {x} bug",
+        "fix {x}|fix the {x} bug|repair {x}|show a verified fix for {x}|"
+        "diagnose {x} and show a verified fix|diagnose the {x} bug and show a verified fix",
+        "fix {x} and apply the verified fix|apply the verified fix for {x}|"
+        "fix the {x} bug and apply the verified fix"),
+    "Hinglish": (
+        "{x} ka bug diagnose karo|{x} ka bug check karo",
+        "{x} ka bug fix karo|{x} sahi karo|{x} ka bug diagnose karo aur verified fix dikhao",
+        "{x} ka verified fix apply karo|{x} ka bug fix karo aur apply karo"),
+    "Hindi": (
+        "{x} की समस्या जाँचो|{x} की गलती ढूँढो|{x} की जाँच करो",
+        "{x} की गलती ठीक करो|{x} की समस्या जाँचो और सत्यापित सुधार दिखाओ|"
+        "{x} की गलती का सुधार दिखाओ",
+        "{x} का सत्यापित सुधार लागू करो|{x} की गलती ठीक करो और लागू करो"),
+}
+ROUTES = {}
+for operation, (hindi, _) in OPERATIONS.items():
+    for language, forms in FORMS.items():
+        for stage, group in zip(("diagnose", "proposal", "apply"), forms):
+            for phrase in group.split("|"):
+                key = phrase.format(x=hindi if language == "Hindi" else operation)
+                ROUTES[key] = (operation, language, stage)
+
+SIGNAL = re.compile(
+    r"\b(?:bugs?|fix(?:es|ed|ing)?|repair\w*|diagnos\w*|fail\w*|broken|errors?|"
+    r"apply|patch|addition|subtraction|multiplication|division|comparison|sahi|theek)\b"
+    r"|जोड़|घटाव|गुणा|भाग|तुलना|गलती|सुधार|बग|त्रुटि|ठीक|विफल|खराब")
+GUIDE = ("Use one clear request, e.g. do diagnose addition. "
+         "Sirf ek request dein. एक स्पष्ट अनुरोध दें।")
+
+
+def advice(root, expected, phrase):
+    try:
+        scope, payload = inspect_fixture(root, expected)
+        files = dict(json.loads(payload)[0])
+        source = base64.b64decode(files[scope["file"]]).decode("ascii")
+        expression = source.splitlines()[1].strip()
+        hint = ""
+        for name, (label, example) in OPERATIONS.items():
+            if name in phrase or label in phrase:
+                hint = f" For {name}, compare with {example}." if name != "comparison" else ""
+                break
+        evidence = (f"Local function {scope['function']}, {len(scope['assertions'])} assertions. "
+                    f"Static expression: {expression}.{hint}")
+    except (ValueError, SyntaxError, OSError, RuntimeError, RecursionError):
+        evidence = "No supported local evidence. Check the fixture and TestGuard settings."
+    if re.search("[ऀ-ॿ]", phrase):
+        return evidence + " विफलता की पुष्टि नहीं हुई। जाँच के लिए लिखें do जोड़ की जाँच करो"
+    if re.search(r"\b(ka|karo|kyu|kyun|hai|dikhao)\b", phrase):
+        return evidence + " Failure confirm nahi hua. Example: do addition ka bug diagnose karo"
+    return evidence + " Failure unconfirmed. No tests run. Example: do diagnose addition"
+
+
+def route(text, execute, root, expected, controller, guard, confirm, progress):
+    phrase = re.sub(r"[.।]$", "", " ".join(text.lower().split()))
+    intent = ROUTES.get(phrase)
+    if intent is None and (parse_question(text) or not SIGNAL.search(phrase)):
+        return None  # Existing repository advice or Git policy.
+    if not execute:
+        return Outcome("SUCCESS", reason=advice(root, expected, phrase))
+    if not intent:
+        return Outcome("INVALID_INPUT", reason=GUIDE)
+    op, lang, stage = intent
+    if stage != "diagnose" and guard is None:
+        return Outcome("DENIED", reason="Proposal needs shell --cloud. For local diagnosis: do diagnose " + op)
+    if identity(root) != expected:
+        return Outcome("CONFLICT", reason="Project changed. Reopen the shell.")
+    progress(f"{lang} / {op} / {stage} | One module, 2-32 tests, one reproducible failure.")
+    return discover(controller, "Correct the " + op + " operation.", lang,
+                    planner=None if stage == "diagnose" else guard,
+                    apply=stage == "apply", confirm=confirm, progress=progress)
