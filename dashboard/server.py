@@ -2,6 +2,7 @@
 import asyncio
 import os
 import platform
+import re
 import secrets
 import threading
 import time
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
+from codeguard.verification.session_summary import summary as proof_summary
 from codeguard.modules.code_intelligence import inspect_code
 from codeguard.modules.repository_doctor import inspect_repository
 from codeguard.security.inventory import identity, label
@@ -141,7 +143,7 @@ def create_app(controller, key, guard=None):
         h = request.headers
         if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
                 or (request.method != "GET" and not (
-                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence")
+                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence", "/api/agent-proof")
                     and h.get("origin") == ORIGIN))):
             return Response(status_code=403)
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
@@ -182,6 +184,34 @@ def create_app(controller, key, guard=None):
                 busy.release()
 
         return await asyncio.to_thread(scan)
+
+    @app.post("/api/agent-proof")
+    async def agent_proof(request: Request):
+        # Keep the session handle out of URLs and access logs.
+        ids = request.headers.getlist("x-codeguard-session")
+        if (len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{32}", ids[0])
+                or request.url.query or request.headers.get("content-length", "0") != "0"):
+            return Response(status_code=400)
+        async for chunk in request.stream():
+            if chunk:
+                return Response(status_code=400)
+
+        def check():
+            if not busy.acquire(blocking=False):
+                return Response(status_code=409)
+            try:
+                if expected is None or controller.root != scan_root or identity(scan_root) != expected:
+                    return Response(status_code=403)
+                report = proof_summary(controller, ids[0])
+                if controller.root != scan_root or identity(scan_root) != expected:
+                    return Response(status_code=403)
+                return report
+            except Exception:
+                return Response(status_code=503)
+            finally:
+                busy.release()
+
+        return await asyncio.to_thread(check)
 
     @app.get("/api/state")
     def state():
