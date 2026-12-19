@@ -161,10 +161,85 @@ def sensitive(path):
                for part in path.lower().split("/"))
 
 
+# Only fixed vocabulary reaches the terminal. Never interpolate repository text.
+_CATEGORIES = {
+    "cli": ("CLI", "Check CLI examples and options.", "CLI examples aur options check karo.", "CLI के उदाहरण और विकल्प जाँचें।"),
+    "deps": ("dependencies", "Check installation steps and versions.", "Setup steps aur versions check karo.", "स्थापना के चरण और संस्करण जाँचें।"),
+    "tests": ("tests", "Check test instructions and prerequisites.", "Test steps aur prerequisites check karo.", "परीक्षण के चरण और ज़रूरतें जाँचें।"),
+    "readme": ("README", "", "", ""),
+    "py": ("Python", "Check documented Python usage.", "Python usage ke examples check karo.", "Python के उपयोग के उदाहरण जाँचें।"),
+    "docs": ("Markdown", "Check documentation links.", "Docs ke links check karo.", "दस्तावेज़ों के लिंक जाँचें।"),
+    "other": ("other", "", "", ""),
+}
+_WORDS = {
+    "English": (1, "Suggested subject", ("Add", "Modify", "Remove"), "No net changes",
+                ("README added", "README modified", "README removed. Check replacement documentation.")),
+    "Hinglish": (2, "Commit sujhav", ("Jodo", "Badlo", "Hatao"), "Net change nahi hai",
+                 ("README add hua", "README badla", "README hata. Replacement docs check karo.")),
+    "Hindi": (3, "सुझाया गया शीर्षक", ("जोड़ें", "बदलें", "हटाएँ"), "कुल बदलाव शून्य",
+              ("README जोड़ा गया", "README बदला गया", "README हटाया गया। वैकल्पिक दस्तावेज़ जाँचें।")),
+}
+
+
+def _category(path):
+    parts = path.lower().split("/")
+    leaf = parts[-1]
+    if len(parts) == 1 and leaf in ("readme", "readme.md", "readme.rst", "readme.txt"):
+        return "readme"
+    if ("tests" in parts[:-1] or "test" in parts[:-1] or leaf.startswith("test_")
+            or leaf.endswith("_test.py") or ".test." in leaf or ".spec." in leaf):
+        return "tests"
+    if leaf in ("cli.py", "__main__.py", "cli.js", "cli.ts"):
+        return "cli"
+    if (leaf in ("pyproject.toml", "setup.py", "setup.cfg", "package.json", "package-lock.json",
+                 "poetry.lock", "uv.lock", "pipfile", "pipfile.lock", "yarn.lock", "pnpm-lock.yaml")
+            or re.fullmatch(r"requirements([-_.][a-z0-9_-]+)?\.txt", leaf)):
+        return "deps"
+    return "py" if leaf.endswith(".py") else "docs" if leaf.endswith(".md") else "other"
+
+
+def _guidance(scope, before, after, language):
+    column, title, verbs, zero, states = _WORDS[language]
+    groups = [{}, {}, {}]
+    for key in before.keys() | after.keys():
+        if before.get(key) == after.get(key):
+            continue
+        action = 0 if key not in before else 2 if key not in after else 1
+        kind = _category(key)
+        bucket = groups[action]
+        bucket[kind] = bucket.get(kind, 0) + 1
+    prefix = scope + " | "
+    if not any(groups):
+        return [prefix + zero] if scope == "OUTGOING" else []
+    labels = {"tests": "परीक्षण", "deps": "निर्भरताएँ", "other": "अन्य"} if column == 3 else {}
+    details = []
+    for verb, bucket in zip(verbs, groups):
+        if bucket:
+            items = [f"{labels.get(k, row[0])} ({bucket[k]})"
+                     for k, row in _CATEGORIES.items() if k in bucket]
+            details.append(verb + " " + ", ".join(items))
+    summary = " / ".join(details)
+    lines = []
+    if scope == "INDEX":
+        subject = summary
+        if len(subject) > 72:
+            subject = " / ".join(f"{v} {sum(g.values())}" for v, g in zip(verbs, groups) if g)
+        lines.append(prefix + title + " | " + subject)
+    if scope == "OUTGOING" or len(summary) > 72:
+        lines.append(prefix + summary)
+    for i, bucket in enumerate(groups):
+        if "readme" in bucket:
+            lines.append(prefix + states[i])
+    for kind, row in _CATEGORIES.items():
+        if row[column] and any(kind in bucket for bucket in groups):
+            lines.append(prefix + "README | " + row[column])
+    return lines
+
+
 def _scan(root, branch, *, expected=None, preview=False, language="English", sid="", scanner=None, approved=None):
     """scanner and approved are trusted test seams, never parsed from the repository."""
     try:
-        label, update, review, paths = LABELS[language]
+        label = LABELS[language][0]
         deadline = time.monotonic() + 30
         url = approved or os.environ["CODEGUARD_PUSH_ORIGIN"]
         reader = Reader(root, deadline)
@@ -212,11 +287,6 @@ def _scan(root, branch, *, expected=None, preview=False, language="English", sid
                     inspect(name, reader.obj(oid, b"blob"))
                 previous = current
             lines.append(f"{name} changed={len(touched)}")
-            if preview and touched:
-                kinds = sorted({"Python" if k.endswith(".py") else "Markdown" if k.endswith(".md")
-                                else "other" for k in touched})
-                lines.append(f"{name} | {update} {len(touched)} {paths} ({', '.join(kinds)})")
-                lines.append(f"{review} {name} ({', '.join(kinds)})")
 
         lines.append(f"OUTGOING commits={len(chain)-1}")
         scope("OUTGOING", chain[0][0], chain[1:])
@@ -227,6 +297,10 @@ def _scan(root, branch, *, expected=None, preview=False, language="English", sid
             blockers.add("NO_SCANNED_INPUT")
         if preview:
             lines.insert(0, label)
+            if not blockers:
+                if len(chain) > 1:
+                    lines.extend(_guidance("OUTGOING", chain[0][0], chain[-1][0], language))
+                lines.extend(_guidance("INDEX", chain[-1][0], staged, language))
             blockers.update((proof(root, sid), "GIT_HISTORY_PROOF_INSUFFICIENT"))
         if scanner is not None:
             require(scanner.check() == identity)
