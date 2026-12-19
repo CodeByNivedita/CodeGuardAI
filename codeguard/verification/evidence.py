@@ -26,7 +26,7 @@ def fingerprint(value):
 def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
-    names = ('modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
+    names = ('modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
              'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
@@ -48,7 +48,19 @@ def audit(store, sid, kind, attempts, pair=False):
     sequence = ['RECOVERY', 'TESTGUARD_APPROVED', 'TESTGUARD_COMPLETE',
                 'RECOVERY_REPRODUCED', 'FIX_CONSENT']
     if attempts == 2:
-        sequence += ['RECOVERY_APPROVED', 'RECOVERY_RETRYABLE']
+        sequence += ['RECOVERY_APPROVED']
+        if pair:
+            sequence += ['PAIR_CONFIRM_APPROVED']
+        sequence += ['RECOVERY_RETRYABLE']
+        if pair:
+            sequence += ['FIX_CONSENT']
+    if pair:
+        sequence.insert(sequence.index('FIX_CONSENT') + 1, 'USAGE')
+        if attempts == 2:
+            sequence.append('USAGE')
+        require(events.count('USAGE') == attempts)
+        require(events.count('FIX_CONSENT') == attempts and
+                events.count('PAIR_CONFIRM_APPROVED') == events.count('RECOVERY_RETRYABLE') == attempts-1)
     sequence += ['RECOVERY_APPROVED', 'RECOVERY_VERIFIED']
     if kind != 'PROPOSAL':
         sequence += ['PATCH_APPROVED', 'PATCH_BACKUP']
@@ -112,7 +124,7 @@ def build(plan, data, report, identity, rules):
                 results=fingerprint([report.get('observation'), baseline, attempts]))
 
 
-def validate_pair(payload, trials, targets, scope, baseline, results):
+def validate_pair(payload, trials, targets, scope, baseline, results, remaining=None):
     """Independently reconstruct both ablations and the exact approved union."""
     from codeguard.modules.repository_repair import signature
     rows, checks, lines = json.loads(payload)
@@ -132,14 +144,18 @@ def validate_pair(payload, trials, targets, scope, baseline, results):
     failures = [c for c, r in zip(checks, baseline['results']) if r == 'ASSERT']
     require(len(failures) == 2 and {scope['owners'][c] for c in failures} == set(targets)
             and baseline['results'].count('PASS') == len(checks)-2)
+    if remaining is not None:
+        require(0 <= remaining < len(checks) and checks[remaining] in failures)
     for i, selected in enumerate((targets[:1], targets[1:], targets)):
         expected = [new if old[0] in selected else old for old, new in zip(rows, final)]
         require(json.loads(trials[i]) == [expected, checks, lines])
         result = results[i]
-        require(result['results'] == ['ASSERT' if c in failures and scope['owners'][c] not in selected
+        located = i < 2 or remaining is not None
+        require(result['results'] == ['ASSERT' if (c in failures and scope['owners'][c] not in selected)
+                                      or (i == 2 and checks.index(c) == remaining)
                                       else 'PASS' for c in checks])
-        require(result['exit'] == int(i < 2) and 'cleanup_unknown' not in result
-                and result['status'] == ('LOCATED' if i < 2 else 'PASSED')
+        require(result['exit'] == int(located) and 'cleanup_unknown' not in result
+                and result['status'] == ('LOCATED' if located else 'PASSED')
                 and all(result[k] == baseline[k] for k in ('python', 'pytest')))
 
 
