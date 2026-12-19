@@ -1,0 +1,212 @@
+"""Local PushGuard. No publication capability."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from codeguard.modules.push_snapshot import Reader, read, require
+
+POLICY = "pushguard-local-v1"
+LABELS = {
+    "English": ("Local preview only. Remote freshness unknown. Publication blocked.",
+                "Update", "Review README for", "changed paths"),
+    "Hinglish": ("Sirf local preview. Remote ki freshness unknown hai. Push blocked hai.",
+                 "Update karo", "README check karo", "badle hue paths"),
+    "Hindi": ("केवल स्थानीय पूर्वावलोकन। रिमोट की स्थिति अज्ञात है। प्रकाशन अवरुद्ध है।",
+              "बदलें", "README की समीक्षा करें", "बदले हुए पथ"),
+}
+
+
+def verdict(code, output):
+    if code == 42:
+        return True
+    require(code == 0 and json.loads(output) == [])
+    return False
+
+
+class Gitleaks:
+    """Only independently pinned Windows installations outside the project."""
+    def __init__(self, root):
+        self.root = root
+        self.exe, self.rules = (Path(os.environ["CODEGUARD_" + key])
+                                for key in ("GITLEAKS", "GITLEAKS_RULES"))
+        self.identity = self.check()
+
+    def check(self):
+        require(os.name == "nt" and self.exe.name.lower() == "gitleaks.exe")
+        pins = []
+        for path, key, size in ((self.exe, "GITLEAKS", 67108864),
+                                (self.rules, "GITLEAKS_RULES", 262144)):
+            require(path.is_absolute() and len(path.drive) == 2 and ".." not in path.parts
+                    and not path.is_relative_to(self.root))
+            data = read(path, size)
+            pin = os.environ["CODEGUARD_" + key + "_SHA256"]
+            require(hashlib.sha256(data).hexdigest() == pin)
+            pins.append(pin)
+        import tomllib
+        rules = tomllib.loads(data.decode())
+        require(rules.get("extend") == {"useDefault": True} and set(rules) == {"extend"})
+        return tuple(pins)
+
+    def __call__(self, payload, deadline):
+        from codeguard.execution.windows_job import WindowsJob
+        from codeguard.execution.windows_launch import CREATE_SUSPENDED, _start_contained_process
+
+        def verify():
+            require(self.check() == self.identity)
+
+        verify()
+        until = min(deadline, time.monotonic() + 5)
+        args = [str(self.exe), "stdin", "--config", str(self.rules), "--redact",
+                "--ignore-gitleaks-allow", "--no-banner", "--log-level", "warn", "--exit-code", "42",
+                "--report-format", "json", "--report-path", "-"]
+        temp = Path(tempfile.gettempdir()).resolve()
+        require(not temp.is_relative_to(self.root))
+        with tempfile.TemporaryDirectory(dir=temp) as cwd, WindowsJob() as job:
+            require(not Path(cwd).resolve().is_relative_to(self.root))
+            process = subprocess.Popen(args, cwd=cwd, shell=False, env={"SystemRoot": os.environ["SystemRoot"]},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       creationflags=CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW)
+            sent = []
+            def send():
+                try:
+                    with process.stdin as pipe:
+                        sent.append(pipe.write(payload))
+                except OSError:
+                    sent.clear()
+
+            managed = None
+            try:
+                managed = _start_contained_process(process, job, deadline_ns=int(until * 1e9),
+                                                    verify_inputs=verify)
+                writer = threading.Thread(target=send, daemon=True)
+                writer.start()
+                code = managed.wait(until - time.monotonic())
+                require(managed.terminate_tree(2) and managed.finish_capture(2))
+                writer.join(1)
+                require(not writer.is_alive() and sent == [len(payload)] and code is not None
+                        and not managed.stdout.truncated and not managed.stderr.truncated
+                        and not managed.stderr.captured_bytes)
+                verify()
+                return verdict(code, managed.stdout.sanitized_text())
+            finally:
+                if managed:
+                    try:
+                        managed.terminate_tree(2)
+                    finally:
+                        managed.close()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=2)
+                process.stdin.close()
+
+
+def proof(root, sid):
+    if not sid:
+        return "PROOF_MISSING"
+    if not re.fullmatch("[0-9a-f]{32}", sid):
+        return "PROOF_INVALID"
+    from codeguard.core.orchestrator import Orchestrator
+    from codeguard.verification.evidence import verify
+    result = verify(Orchestrator(root), sid)
+    if result.status != "SUCCESS":
+        return "PROOF_STALE_OR_INVALID"
+    return classify(json.loads(result.stdout))
+
+
+def classify(record):
+    if record["kind"] == "APPLIED" and record["post_check"] == "PASSED":
+        return "APPLIED_PYTHON_SCOPE_ONLY"
+    return "PROOF_NOT_APPLIED"
+
+
+def sensitive(path):
+    return any(part.startswith((".env", "id_rsa", "id_ed25519", "credentials", "secrets"))
+               or part.endswith((".pem", ".p12", ".key", ".pfx", ".kdbx"))
+               or part in (".netrc", ".npmrc", ".aws", ".ssh")
+               for part in path.lower().split("/"))
+
+
+def report(root, branch, *, preview=False, language="English", sid="", scanner=None, approved=None):
+    """scanner and approved are trusted test seams, never parsed from the repository."""
+    try:
+        label, update, review, paths = LABELS[language]
+        deadline = time.monotonic() + 30
+        url = approved or os.environ["CODEGUARD_PUSH_ORIGIN"]
+        reader = Reader(root, deadline)
+        binding, chain, staged = reader.snapshot(branch, url)
+        blockers, lines = set(), []
+        if scanner is None:
+            try:
+                scanner = Gitleaks(reader.git.parent)
+            except Exception:
+                blockers.add("SCANNER_UNAVAILABLE")
+        identity = scanner.identity if scanner is not None else ()
+        checked = {}
+        def inspect(scope, data):
+            require(len(data) <= 262144 and b"\0" not in data and time.monotonic() < deadline)
+            data.decode("utf-8")
+            require(not data.startswith(b"version https://git-lfs.github.com/spec/"))
+            if scanner is None or not data:
+                return
+            if data not in checked:
+                require(len(checked) < 128)
+                found = scanner(data, deadline)
+                require(type(found) is bool)
+                checked[data] = found
+            if checked[data]:
+                blockers.add(scope + "_GITLEAKS")
+
+        def scope(name, previous, snapshots):
+            touched = set()
+            for current, commit in snapshots:
+                inspect(name, commit)
+                changes = {k for k in previous.keys() | current.keys() if previous.get(k) != current.get(k)}
+                touched.update(changes)
+                for key in sorted(current.keys() | changes):
+                    path, _, oid = current.get(key) or previous[key]
+                    if sensitive(path):
+                        blockers.add(name + "_SENSITIVE_PATH")
+                    inspect(name, path.encode())
+                    inspect(name, reader.obj(oid, b"blob"))
+                previous = current
+            lines.append(f"{name} changed={len(touched)}")
+            if preview and touched:
+                kinds = sorted({"Python" if k.endswith(".py") else "Markdown" if k.endswith(".md")
+                                else "other" for k in touched})
+                lines.append(f"{name} | {update} {len(touched)} {paths} ({', '.join(kinds)})")
+                lines.append(f"{review} {name} ({', '.join(kinds)})")
+
+        lines.append(f"OUTGOING commits={len(chain)-1}")
+        scope("OUTGOING", chain[0][0], chain[1:])
+        scope("INDEX", chain[-1][0], [(staged, b"")])
+        if len(chain) == 1:
+            lines.append("OUTGOING | No local commits beyond tracking base.")
+        if not checked:
+            blockers.add("NO_SCANNED_INPUT")
+        if preview:
+            lines.insert(0, label)
+            blockers.update((proof(root, sid), "GIT_HISTORY_PROOF_INSUFFICIENT"))
+        if scanner is not None:
+            require(scanner.check() == identity)
+        require(Reader(root, deadline).snapshot(branch, url)[0] == binding)
+        require(approved or os.environ["CODEGUARD_PUSH_ORIGIN"] == url)
+        require(time.monotonic() < deadline)
+        digest = hashlib.sha256(repr((binding, POLICY, identity, sorted(blockers), lines)).encode()).hexdigest()
+        lines.append(f"binding={digest} inputs={len(checked)}")
+        if blockers:
+            lines.append("BLOCKED " + " ".join(sorted(blockers)))
+        else:
+            lines.append("LOCAL SCAN ONLY | No findings in supported scope. No release authority.")
+        if any(b.endswith(("_GITLEAKS", "_SENSITIVE_PATH")) for b in blockers):
+            lines.append("Review staged files and history privately. Rotate exposed credentials.")
+        return not blockers, "\n".join(lines)
+    except KeyboardInterrupt:
+        return False, "BLOCKED CANCELLED"
+    except Exception:
+        return False, "BLOCKED INCOMPLETE | Check destination, history, index, scanner and limits."
