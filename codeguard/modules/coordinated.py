@@ -5,6 +5,7 @@ import json
 from difflib import unified_diff
 from time import monotonic
 
+from codeguard.modules import impact, retry
 from codeguard.core.orchestrator import Outcome
 from codeguard.modules import testguard as tg, safe_patch as sp
 from codeguard.modules.discovery import inspect_fixture, require
@@ -25,6 +26,7 @@ def inspect(root, identity):
     require({p for p in scope['files'] if not p.startswith('tests/')
              and not p.endswith('/__init__.py')} == set(targets))
     rows = json.loads(payload)[0]
+    impact.crosscheck(rows, scope, targets)
     dependency(source(rows, caller).replace('\r\n', '\n'))
     for path in targets:
         sp.policy(path)
@@ -78,7 +80,7 @@ def snapshot(payload):
     return ev.fingerprint([json.loads(payload)[0], []])
 
 
-def run(controller, identity, language, stage, guard, confirm, progress):
+def run(controller, identity, language, stage, guard, confirm, progress, mode=None):
     store = controller.store
     try:
         store.migrate()
@@ -104,6 +106,13 @@ def run(controller, identity, language, stage, guard, confirm, progress):
     try:
         from codeguard.modules import pair_patch
         require(stage in ('diagnose', 'proposal', 'apply') and (stage == 'diagnose' or guard))
+        require(mode in (None, 'local', 'langgraph'))
+        graph = None
+        if mode == 'langgraph':
+            try:
+                graph = retry.compile_graph()
+            except Exception:
+                return end('DENIED', 'Private LangGraph unavailable. No fallback.')
         root = tg.canonicalize_root(controller.root)
         rules = ev.policy()
         log('RECOVERY')
@@ -139,6 +148,7 @@ def run(controller, identity, language, stage, guard, confirm, progress):
             if ('cleanup_unknown' in result or len(result.get('results', [])) != len(checks)
                     or not result.get('python') or not result.get('pytest')):
                 raise RuntimeError
+            retry.exact(result, len(checks))
             return result
 
         log('TESTGUARD')
@@ -164,32 +174,67 @@ def run(controller, identity, language, stage, guard, confirm, progress):
                       failures=[dict(role=ROLES[targets.index(scope['owners'][c])],
                                      args=scope['inputs'][c], wanted=scope['expected_values'][c])
                                 for c in failed])
-        if not approve('OpenAI | One paid proposal. Only this data is sent.\n' + json.dumps(packet)):
-            return end('CANCELLED', 'Provider declined.')
-        log('FIX_CONSENT')
-        reply, error = guard.recover(packet, language, audit=(store, sid), consent=True)
-        current()
-        if error:
-            return end('BUDGET_EXHAUSTED' if error == 'budget_exhausted' else 'INCONCLUSIVE',
-                       'Provider stopped.')
-        trials, diff = variants(payload, targets, reply.model_dump())
-        hashes = list(map(snapshot, trials))
-        require(len(set(hashes + [scope['snapshot']])) == 4)
-        binding = ev.fingerprint([scope, bindings, hashes, rules, base])
-        if not approve('Run helper only, caller only and both in three fresh Docker runs?\n'
-                       + binding + '\n' + diff):
-            return end('CANCELLED', 'Candidate checks declined.')
-        log('RECOVERY_APPROVED')
-        results = []
-        for index, data in enumerate(trials):
-            result = trial(data)
-            expected = ['ASSERT' if c in failed and index < 2 and scope['owners'][c] != targets[index]
-                        else 'PASS' for c in checks]
-            if (result['results'] != expected or result['exit'] != int(index < 2)
-                    or result['status'] != ('LOCATED' if index < 2 else 'PASSED')
-                    or any(result[k] != base[k] for k in ('python', 'pytest'))):
-                return end('INCONCLUSIVE', 'Candidate rejected at Docker run ' + str(index+1))
-            results.append(result)
+        history, seen = [], set()
+        for attempt in range(1, 3 if mode else 2):
+            if not approve('OpenAI | One paid proposal. Only this data is sent.\n' + json.dumps(packet)):
+                return end('CANCELLED', 'Provider declined.')
+            log('FIX_CONSENT')
+            current()
+            reply, error = guard.recover(packet, language, audit=(store, sid), consent=True)
+            current()
+            if error:
+                return end('BUDGET_EXHAUSTED' if error == 'budget_exhausted' else 'INCONCLUSIVE',
+                           'Provider stopped.')
+            expressions = reply.model_dump()
+            trials, diff = variants(payload, targets, expressions)
+            pair = tuple(ast.dump(ast.parse(expressions[r].strip(), mode='eval')) for r in ROLES)
+            require(pair not in seen)
+            seen.add(pair)
+            hashes = list(map(snapshot, trials))
+            require(len(set(hashes + [scope['snapshot']])) == 4)
+            binding = ev.fingerprint([scope, bindings, hashes, rules, base, sid, attempt, history])
+            if not approve('Run helper only, caller only and both in three fresh Docker runs?\n'
+                           + binding + '\n' + diff):
+                return end('CANCELLED', 'Candidate checks declined.')
+            log('RECOVERY_APPROVED')
+            results = []
+            for index, data in enumerate(trials):
+                result = trial(data)
+                retry.exact(result, len(checks), base)
+                results.append(result)
+                if index < 2:
+                    expected = ['ASSERT' if c in failed and scope['owners'][c] != targets[index]
+                                else 'PASS' for c in checks]
+                    if result['results'] != expected or result['status'] != 'LOCATED':
+                        return end('INCONCLUSIVE', 'Candidate rejected at Docker run ' + str(index+1))
+            item = dict(binding=binding, trials=hashes, outcome=result['status'],
+                        evidence=ev.fingerprint(results), packet=ev.fingerprint(packet))
+            history.append(item)
+            if result['status'] == 'PASSED':
+                if graph is not None:
+                    current()
+                    require(retry.decide(graph, attempt, 'passed') == 'stop')
+                    current()
+                break
+            if not mode or attempt != 1 or result['status'] != 'LOCATED':
+                return end('INCONCLUSIVE', 'Candidate rejected at Docker run 3')
+            feedback = retry.remaining(result, scope, failed, targets)
+            ev.validate_pair(payload, trials, targets, scope, base, results, feedback.position)
+            if not approve('Repeat combined Docker check once? ' + binding + ' | '
+                           + feedback.role + ' assertion line ' + str(feedback.line)):
+                return end('CANCELLED', 'Confirmation declined.')
+            log('PAIR_CONFIRM_APPROVED')
+            repeated = trial(trials[-1])
+            require(repeated == result)
+            item.update(confirmation=ev.fingerprint(repeated), remaining=feedback.position)
+            current()
+            require(retry.decide(graph, attempt, 'confirmed') == 'retry')
+            current()
+            log('RECOVERY_RETRYABLE')
+            packet = dict(packet, remaining=feedback.role, rejected=expressions)
+            progress('Confirmed original assertion. One proposal remaining.')
+        else:
+            return end('INCONCLUSIVE', 'Retry exhausted.')
         log('RECOVERY_VERIFIED')
         final = trials[-1]
         new = json.loads(final)[0]
@@ -205,8 +250,8 @@ def run(controller, identity, language, stage, guard, confirm, progress):
                      config=ev.fingerprint(scope), checks=len(checks), assertion_line=report['failures'],
                      runner=scope['runner'], image=ev.fingerprint(scope['image']), python=base['python'],
                      pytest=base['pytest'], baseline='PAIR_LOCATED_TWICE', candidate_result='PASSED',
-                     attempts=1, results=ev.fingerprint([base, base, *results]))
-        report.update(attempts=[dict(result=results[-1])], patch=dict(before=before, after=after))
+                     attempts=attempt, history=history, mode=mode, results=ev.fingerprint([base, base, *results]))
+        report.update(attempts=[*history[:-1], dict(result=results[-1])], patch=dict(before=before, after=after))
         current()
         if stage == 'proposal':
             return end('COMPLETED', 'Both changes verified. Proposal only.', 'PROPOSAL')

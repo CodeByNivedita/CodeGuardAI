@@ -82,6 +82,22 @@ def advice(root, expected, phrase):
 
 def route(text, execute, root, expected, controller, guard, confirm, progress):
     phrase = re.sub(r"[.।]$", "", " ".join(text.lower().split()))
+    impacts = {'show repository impact': 'Repository impact',
+               'repo ka impact dikhao': 'In files par asar ho sakta hai',
+               'प्रभाव दिखाओ': 'इन फ़ाइलों पर असर पड़ सकता है'}
+    if phrase in impacts:
+        from codeguard.modules.impact import advice as impact
+        return Outcome("SUCCESS", reason=impact(root, expected, impacts[phrase]))
+    mode = None
+    for suffix in (' with retry', ' retry ke saath', ' दोबारा प्रयास सहित'):
+        for graph in (' langgraph', ''):
+            if phrase.endswith(suffix + graph):
+                key = phrase.removesuffix(suffix + graph)
+                candidate = ROUTES.get(key)
+                if not candidate or candidate[0] != PAIR or candidate[2] == 'diagnose':
+                    return Outcome("INVALID_INPUT", reason=GUIDE)
+                phrase, mode = key, graph.strip() or 'local'
+                break
     intent = ROUTES.get(phrase)
     if intent is None and (parse_question(text) or not SIGNAL.search(phrase)):
         return None  # Existing repository advice or Git policy.
@@ -102,7 +118,7 @@ def route(text, execute, root, expected, controller, guard, confirm, progress):
         return Outcome("CONFLICT", reason="Project changed. Reopen the shell.")
     if op == PAIR:
         from codeguard.modules.coordinated import run
-        return run(controller, expected, lang, stage, guard, confirm, progress)
+        return run(controller, expected, lang, stage, guard, confirm, progress, mode)
     progress(f"{lang} / {op} / {stage} | One module, 2-32 tests, one reproducible failure.")
     goal = TOPICS[op][2] if op in TOPICS else "Correct the " + op + " operation."
     return discover(controller, goal, lang,
