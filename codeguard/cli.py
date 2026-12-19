@@ -393,6 +393,51 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("agent")
+def unified_agent(request: str, cloud: bool = False, apply: bool = False):
+    """One local Ask or explicit supervised Do repair on a supported fixture."""
+    from codeguard.modules.command_guard import CommandGuard
+    from codeguard.modules.unified_agent import run
+    from codeguard.verification.session_summary import render, summary
+
+    def guard():
+        return CommandGuard(_cloud_settings(True))
+
+    if request.strip().lower().split(maxsplit=1)[:1] == ["do"] and not _interactive():
+        typer.echo("Interactive terminal required for Do.")
+        raise typer.Exit(3)
+    controller = Orchestrator(Path.cwd())
+    stage, result = run(controller, request, cloud=cloud, apply=apply,
+                        guard_factory=guard, progress=typer.echo)
+    typer.echo("Agent | " + stage + " | LIVE PUBLICATION BLOCKED")
+    if stage == "ask" or not result.session_id:
+        _show_outcome(result)
+    typer.echo(result.status + " " + result.reason)
+    report = summary(controller, result.session_id)
+    typer.echo(render(report))
+    if _interactive():
+        typer.echo("Private local session " + result.session_id)
+        if stage == "proposal" and result.status == "SUCCESS" and report["kind"] == "PROPOSAL":
+            for line in result.stdout.splitlines():
+                if line.startswith(("+", "-", "@@")) and line.isprintable():
+                    typer.echo(line)
+    if result.status == "SUCCESS" and stage in ("proposal", "apply"):
+        if report["proof"] != "MATCH" or report["kind"] != {"proposal": "PROPOSAL", "apply": "APPLIED"}[stage]:
+            raise typer.Exit(1)
+    raise typer.Exit(result.exit_code)
+
+
+@app.command("agent-report")
+def agent_report(session_id: str, as_json: bool = typer.Option(False, "--json")):
+    """Read historical session and ProofGuard status without rerunning work."""
+    import json
+    from codeguard.verification.session_summary import render, summary
+
+    report = summary(Orchestrator(Path.cwd()), session_id)
+    typer.echo(json.dumps(report, sort_keys=True) if as_json else render(report))
+    raise typer.Exit(0 if report["proof"] == "MATCH" else 1)
+
+
 @app.command("proof-report")
 def proof_report(session_id: str):
     """Check local repair evidence without running tests or requesting approval."""
