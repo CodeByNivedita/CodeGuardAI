@@ -442,5 +442,28 @@ def test_guard(target: str, line: int, protect: str = ""):
                            confirm=_confirm_plan))
 
 
+@app.command("scan")
+def scan(branch: str = typer.Option(..., "--branch")):
+    """Check the index and local outgoing history against approved origin."""
+    from codeguard.modules.pushguard import report
+    ok, text = report(Path.cwd(), branch)
+    typer.echo(text)
+    if not ok:
+        raise typer.Exit(3)
+
+
+@app.command("push")
+def push(branch: str = typer.Option(..., "--branch"), dry_run: bool = False,
+         language: str = "English", session_id: str = ""):
+    """Local release preview only. Publication is disabled."""
+    if not dry_run:
+        typer.echo("BLOCKED | Only --dry-run is supported.")
+        raise typer.Exit(3)
+    from codeguard.modules.pushguard import report
+    _, text = report(Path.cwd(), branch, preview=True, language=language, sid=session_id)
+    typer.echo(text)
+    raise typer.Exit(3)
+
+
 if __name__ == "__main__":
     app()
