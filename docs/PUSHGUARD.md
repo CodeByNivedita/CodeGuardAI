@@ -58,3 +58,62 @@ so release remains blocked in every case. Final approval and publication remain 
 Run python -m pytest -q -rs tests/test_push_scan.py tests/test_push_preview.py
 and python -m scripts.pushguard_demo, then the existing full regression with trusted
 Windows child runtime settings. No live scanner, publication or paid provider is needed.
+
+## Features 32 and 33 · local checks only
+
+Use a trusted installed CLI outside the fixture, with a private Windows TEMP outside
+the repository. Never run project-supplied entry points. Use only previously approved
+pins and a reviewed Gitleaks release. The scanner verifies the executable and exact
+default-extension TOML before launch, before resume and after capture. Each live scan
+first checks ordinary stdin and a synthetic random API key carrying gitleaks:allow.
+The latter must still trigger detection. This probe assumes compatible embedded
+rules. It cannot establish complete rule coverage or prove every byte was consumed.
+The adapter expects UTF-8 JSON [] on exit 0 or a nonempty array with RuleID strings
+on exit 42. Output transformations, failed readers, incomplete writes, warnings,
+unexpected exits, truncation or deadline violations can cause conservative rejection.
+A failed probe is unavailable, never a clean scan. Two extra processes share the
+30-second budget. No live release or scanner version was validated in this batch.
+
+Use the approved TestGuard image ID in CODEGUARD_TESTGUARD_IMAGE. Independently
+review the exact committed source, full test list and local origin before approval.
+Compare HEAD and tree IDs against the reviewed revision. The scope fingerprint is
+SHA-256 of the ordered JSON array of node IDs with compact separators. Example:
+
+    codeguard candidate-check --branch demo --checks test_demo.py::test_sum --language Hinglish
+    codeguard candidate-check --branch demo --checks test_demo.py::test_sum --session-id SESSION_ID
+
+Use comma-separated node IDs without spaces. The first command scans, asks for
+interactive approval, rechecks, runs the complete committed fixture once through
+TestGuard and rechecks again. The second re-scans and verifies the existing local
+HMAC receipt and completed audit sequence without running Docker or granting consent.
+A nonzero result means no usable match. Check for leftover disposable containers
+privately if Docker cleanup or interruption is uncertain. Use English, Hindi or
+Hinglish for approval and the local-only notice. Status codes remain in English.
+
+At least one outgoing commit is required. Only regular 100644 Python trees with
+simple identifiers, no conftest, no excluded source names, at most 200 files,
+128 KiB each and 2 MiB total are eligible. Existing scan limits also apply.
+The index must match the full tip tree. No unstaged file is exported. All
+1–32 expected pytest nodes must run and pass. TestGuard adds its own pytest.ini.
+Only reviewed trusted fixtures are eligible. Code executing alongside pytest could
+interfere with its reports. No independent protection against a malicious fixture,
+compromised local account, modified installation or hostile Docker daemon is claimed.
+
+Private candidate sidecars bind the project and Git metadata, destination, branch,
+tracking base, tip, tree, raw index, commit history, payload, checks, policy sources,
+scanner pins and verdict, image and worker, audit approval, Python/pytest versions
+and test results. The report checks configured runtime identity, not a fresh
+container. Index refreshes can invalidate a receipt. Repair receipts remain
+separate and never satisfy this check. Push preview still blocks every publication.
+Tracking freshness is unknown. No new shell permission, provider request or push.
+
+Offline validation from the trusted source checkout:
+
+    python -m scripts.pushguard_demo
+    python -m scripts.candidate_demo
+    python -m pytest -q -rs tests/test_scanner_contract.py tests/test_candidate_evidence.py
+    python -m pytest -q -rs
+
+The second demo uses a trusted Git on PATH to create disposable local objects and
+refs in a temporary directory. Scanner and test outcomes are simulated. No live
+receipt is produced. Receipt roundtrip tests use a distinct simulation format.

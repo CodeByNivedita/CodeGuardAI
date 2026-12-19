@@ -29,6 +29,19 @@ def read(path, limit):
     return data
 
 
+def absent(root, relative):
+    path = root
+    parts = relative.split("/")
+    for i, part in enumerate(parts):
+        path /= part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        require(i < len(parts)-1 and stat.S_ISDIR(info.st_mode)
+                and not getattr(info, "st_file_attributes", 0) & 1024)
+
+
 def validate_path(name):
     require(len(name) <= 240 and len(name.split("/")) <= 12)
     for part in name.split("/"):
@@ -41,11 +54,13 @@ def index(raw):
     require(raw[:8] == b"DIRC\0\0\0\2" and hashlib.sha1(raw[:-20]).digest() == raw[-20:])
     count = int.from_bytes(raw[8:12], "big")
     require(count <= 256)
-    entries, pos = {}, 12
+    entries, pos, last = {}, 12, ""
     for _ in range(count):
         end = raw.index(b"\0", pos + 62)
         name = raw[pos+62:end].decode("ascii")
         validate_path(name)
+        require(name > last)
+        last = name
         mode = int.from_bytes(raw[pos+24:pos+28], "big")
         require(mode in (0o100644, 0o100755) and name.lower() not in entries
                 and int.from_bytes(raw[pos+60:pos+62], "big") == len(name))
@@ -113,13 +128,17 @@ class Reader:
         self.visits += 1
         require(self.visits <= 300)
         data = self.obj(oid, b"tree")
-        pos, seen = 0, set()
+        pos, seen, last = 0, set(), ""
+        require(data or not prefix)
         while pos < len(data):
             end = data.index(b"\0", pos)
             mode, part = data[pos:end].decode("ascii").split(" ")
             name = prefix + part
             validate_path(name)
             require("/" not in part and part.lower() not in seen and end+21 <= len(data))
+            order = part + ("/" if mode == "40000" else "")
+            require(order > last)
+            last = order
             seen.add(part.lower())
             child = data[end+1:end+21].hex()
             pos = end+21
@@ -136,8 +155,10 @@ class Reader:
         cfg = read(git / "config", 16384)
         config(cfg, url, branch)
         for path in ("shallow", "commondir", "info/grafts", "objects/info/alternates",
-                     "refs/replace", "packed-refs", "index.lock", "config.worktree"):
-            require(not os.path.lexists(git / path))
+                     "refs/replace", "packed-refs", "index.lock", "config.worktree", "HEAD.lock", "config.lock",
+                     "objects/info/http-alternates", "refs/heads/" + branch + ".lock",
+                     "refs/remotes/origin/" + branch + ".lock"):
+            absent(git, path)
         head = "refs/heads/" + branch
         require(read(git / "HEAD", 300) == ("ref: " + head + "\n").encode())
 
@@ -165,5 +186,5 @@ class Reader:
                     and re.fullmatch(b"parent [0-9a-f]{40}", lines[1])
                     and lines[2].startswith(b"author ") and lines[3].startswith(b"committer "))
             oid = lines[1][7:].decode()
-        binding = (str(git), git.stat().st_ino, branch, cfg, base, tip, hashlib.sha256(raw).digest())
+        binding = (str(git), git.lstat().st_dev, git.lstat().st_ino, branch, cfg, base, tip, hashlib.sha256(raw).digest())
         return binding, chain[::-1], staged
