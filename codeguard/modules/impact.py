@@ -19,7 +19,7 @@ def reach(edges, start):
     return seen - {start}
 
 
-def index(rows):
+def index(rows, *, observe=None):
     require(0 < len(rows) <= 200 and len(dict(rows)) == len(rows))
     modules, definitions = defaultdict(list), defaultdict(set)
     trees, issues, calls = {}, set(), set()
@@ -70,6 +70,8 @@ def index(rows):
                 names[local] = (target, symbol)
                 edges[path].add(target)
                 reverse[target].add(path)
+        if observe is not None:
+            observe(path, tree, names.copy())
         for node in ast.walk(tree):
             if isinstance(node, ast.arg) and node.arg in names or (
                     isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in names):
