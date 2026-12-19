@@ -62,6 +62,15 @@ class Fixture:
         return oid, commit
 
 
+def breakdown(before, after):
+    groups = {key: [0, 0, 0] for key in c.pushguard._CATEGORIES}
+    for name in before.keys() | after.keys():
+        if before.get(name) != after.get(name):
+            action = 0 if name not in before else 1 if name not in after else 2
+            groups[c.pushguard._category(name)][action] += 1
+    return {k: v for k, v in groups.items() if any(v)}
+
+
 def preflight(agent, target, sid, scope, branch="demo"):
     root, store = agent.root, agent.store
     require(type(target) is Fixture and root == store.project and branch == "demo"
@@ -74,9 +83,11 @@ def preflight(agent, target, sid, scope, branch="demo"):
     require(binding[-3] == observed[0])
     digest = c.scan(root, branch, plan)
     require(saved == c.record(store, sid, manifest, digest, saved["result"]))
-    current, chain, _ = Reader(root, time.monotonic() + 30).snapshot(branch, ORIGIN)
+    current, chain, index = Reader(root, time.monotonic() + 30).snapshot(branch, ORIGIN)
     require(current == binding and chain[0][1] == observed[1])
     before, after = chain[0][0], chain[-1][0]
+    require(index == after)
+    groups = breakdown(before, after)
     counts = [len(after.keys() - before.keys()), len(before.keys() - after.keys()),
               sum(before[k] != after[k] for k in before.keys() & after.keys())]
     policy = [c.sp.digest(Path(__file__).with_name(name).read_bytes())
@@ -85,4 +96,5 @@ def preflight(agent, target, sid, scope, branch="demo"):
             and c.audit(store, sid) == saved["approval"] and target.observe(root) == observed)
     return dict(target=target.identity, branch=branch, base=observed[0], tip=manifest["tip"],
                 tree=manifest["tree"], checks=manifest["count"], commits=len(chain)-1,
-                changes=counts, binding=fingerprint([policy, saved, target.identity, branch]))
+                changes=counts, groups=groups,
+                binding=fingerprint([policy, saved, target.identity, branch, counts, groups]))
