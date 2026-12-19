@@ -9,6 +9,11 @@ from codeguard.security.inventory import identity, safe_name
 
 
 # Each phrase group maps to the same intent and evidence regardless of language.
+GROUNDED = {
+    "definition": ("definition|show definition", "परिभाषा दिखाओ", "definition dikhao"),
+    "callers": ("callers|who calls", "कौन कॉल करता है", "kaun call karta hai"),
+    "tests": ("relevant tests", "संबंधित टेस्ट", "relevant tests dikhao"),
+}
 QUESTIONS = {
     "summary": ("project summary|summarize this project|what is this project",
                 "प्रोजेक्ट का सार बताओ|यह प्रोजेक्ट क्या है",
@@ -27,7 +32,7 @@ QUESTIONS = {
 }
 ALIASES = {
     phrase: (intent, language)
-    for intent, groups in QUESTIONS.items()
+    for intent, groups in (QUESTIONS | GROUNDED).items()
     for language, group in enumerate(groups)
     for phrase in group.split("|")
 }
@@ -108,9 +113,17 @@ def evidence_line(row):
 def answer(text, root, expected=None, *, explicit=False):
     """Return an inert outcome, or None for an unrelated legacy Ask request."""
     request = parse_question(text)
+    # Reserve these prefixes even for malformed input so it cannot fall through to cloud.
+    if request is None:
+        prefix = " ".join(text[:256].partition(":")[0].strip().rstrip("?.।!").casefold().split())
+        if any(prefix == key or prefix.startswith(key + " ")
+               for key, (kind, _) in ALIASES.items() if kind in GROUNDED):
+            return Outcome("INVALID_INPUT", reason="Use definition: symbol")
     if request is None:
         return Outcome("INVALID_INPUT", reason=GUIDE[0]) if explicit else None
     kind, lang, selector = request.intent, request.language, request.selector
+    if kind in GROUNDED:
+        return grounded(root, expected, selector, kind, lang)
     if selector is not None and not valid_selector(selector):
         return Outcome("INVALID_INPUT", reason=INVALID[lang])
     try:
@@ -158,3 +171,36 @@ def answer(text, root, expected=None, *, explicit=False):
                    + f" · {len(report.omissions)}")
     out.extend((LIMITS[lang], NEXT[lang]))
     return Outcome("SUCCESS", stdout="\n".join(out))
+
+
+def grounded(root, expected, selector, kind, lang):
+    from codeguard.modules.retrieval import retrieve, valid
+
+    if not valid(selector):
+        return Outcome("INVALID_INPUT", reason=("Use an exact function name.",
+                       "फ़ंक्शन का सही नाम दें।", "Exact function naam do.")[lang])
+    try:
+        root = canonicalize_root(root)
+        result = retrieve(root, identity(root) if expected is None else expected, selector, kind)
+    except (Exception, KeyboardInterrupt):
+        return Outcome("INCONCLUSIVE", reason=(
+            "No verified match. Evidence missing, unresolved, ambiguous or changed.",
+            "पुष्टि नहीं हुई। प्रमाण अधूरा, अस्पष्ट या बदला हुआ है।",
+            "Match verify nahi hua. Evidence missing, unclear ya change hua hai.",
+        )[lang])
+    titles = {
+        "definition": ("Exact definition", "सटीक परिभाषा", "Exact definition mili"),
+        "call": ("Direct call", "सीधी कॉल", "Seedha call"),
+        "test": ("Linked test · call depth", "संबंधित टेस्ट · कॉल दूरी", "Linked test · call distance"),
+    }
+    lines = [("Static links only. No tests run.", "केवल स्थिर संबंध। टेस्ट नहीं चले।",
+              "Static links hain. Tests nahi chale.")[lang]]
+    for row in result.records:
+        distance = f" {row.distance}" if row.distance else ""
+        lines.append(f"{titles[row.kind][lang]}{distance} · {row.label()}")
+    lines.append(("Outside requested relation / over limit", "दायरे से बाहर / सीमा से अधिक",
+                  "Scope se bahar / limit se zyada")[lang]
+                 + f" · {result.excluded} / {result.truncated}")
+    if result.cycle:
+        lines.append(("Import cycle detected.", "इंपोर्ट चक्र मिला।", "Import cycle mila.")[lang])
+    return Outcome("SUCCESS", stdout="\n".join(lines))
