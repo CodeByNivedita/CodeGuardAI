@@ -20,7 +20,7 @@ class Offline:
         return MARK in data
 
 
-def fixture(root, middle=b"v1", staged=b"v2", name="demo.py"):
+def fixture(root, middle=b"v1", staged=b"v2", name="demo.py", *, base=b"base"):
     git = root / ".git"
     def write(path, data):
         target = git / path
@@ -37,7 +37,7 @@ def fixture(root, middle=b"v1", staged=b"v2", name="demo.py"):
                      f'url = {URL}\nfetch = +refs/heads/*:refs/remotes/origin/*\n').encode())
     write("HEAD", b"ref: refs/heads/demo\n")
     parent = ""
-    for i, data in enumerate((b"base", middle, b"v2")):
+    for i, data in enumerate((base, middle, b"v2")):
         blob = obj(b"blob", data)
         tree = obj(b"tree", b"100644 demo.py\0" + bytes.fromhex(blob))
         person = "Demo <demo@example.invalid> 1700000000 +0000"
