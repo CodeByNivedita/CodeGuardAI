@@ -442,6 +442,18 @@ def test_guard(target: str, line: int, protect: str = ""):
                            confirm=_confirm_plan))
 
 
+@app.command("candidate-check")
+def candidate_check(branch: str = typer.Option(..., "--branch"),
+                    checks: str = typer.Option(..., "--checks"), language: str = "English",
+                    session_id: str = typer.Option(None, "--session-id")):
+    """Verify committed Python tests or recheck a local receipt with --session-id."""
+    from codeguard.verification.candidate import run
+    if session_id == "":
+        raise typer.Exit(2)
+    _show_outcome(run(Orchestrator(Path.cwd()), branch, checks, language,
+                      confirm=_confirm_plan, sid=session_id or ""))
+
+
 @app.command("scan")
 def scan(branch: str = typer.Option(..., "--branch")):
     """Check the index and local outgoing history against approved origin."""
