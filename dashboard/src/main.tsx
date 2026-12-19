@@ -32,6 +32,7 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva } from "class-variance-authority";
 import { twMerge } from "tailwind-merge";
 import "./style.css";
+import AgentWorkspace from "./AgentWorkspace";
 
 const styles = cva(
   "inline-flex items-center justify-center gap-2 rounded-lg transition-colors disabled:opacity-40",
@@ -57,6 +58,7 @@ function Button({
   return <Tag className={twMerge(styles({ variant }), className)} {...props} />;
 }
 type Entry = {
+  timestamp?: number;
   kind: string;
   status?: string;
   operation?: string;
@@ -91,6 +93,7 @@ const pages = [
   "Safety policy",
   "Usage",
   "Repository Doctor",
+  "Agent workspace",
 ];
 const icons = [
   LayoutGrid,
@@ -99,6 +102,7 @@ const icons = [
   ShieldCheck,
   ChartNoAxesCombined,
   FolderGit2,
+  Activity,
 ];
 const templates = ["git status", "git branch --show-current"];
 function Terrain() {
@@ -455,10 +459,13 @@ function App() {
               </label>
               <h1>{data.project}</h1>
               <p>Review Git activity and run policy-checked commands.</p>
+              <button className="aw-link" onClick={() => go(6)}>Explore agent activity <ChevronRight /></button>
             </div>
           ) : (
             <h1>{pages[page]}</h1>
           )}
+          {page === 6 && <AgentWorkspace rows={data.rows} token={token}
+            offline={!!err} pending={busy || repoBusy || loading} commands={() => go(1)} />}
           {page === 5 && <RepositoryDoctor project={data.project} token={token} online={!err} />}
           {(page === 0 || page === 4) && (
             <>
