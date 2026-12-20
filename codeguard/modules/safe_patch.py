@@ -239,30 +239,8 @@ def replace(stage, target, mark):
     if os.name != 'nt':
         os.replace(stage, target)
         return
-    # Windows 11 FileRenameInfoEx. POSIX semantics allow the read guard
-    # on the destination to remain open throughout the namespace change.
-    import ctypes as c
-    api = c.WinDLL('kernel32', use_last_error=True)
-    api.CreateFileW.restype = c.c_void_p
-    handle = c.c_void_p(api.CreateFileW(c.c_wchar_p(str(stage)), 0x10080,
-                                       5, None, 3, 0x00200000, None))
-    check(handle.value != c.c_void_p(-1).value)
-    try:
-        fields = (c.c_ulong * 13)()
-        check(api.GetFileInformationByHandle(handle, c.byref(fields)))
-        check((fields[11] << 32 | fields[12]) == mark[1] and fields[10] == 1)
-        encoded = str(target).encode('utf-16-le')
-
-        class Rename(c.Structure):
-            _fields_ = [('flags', c.c_ulong), ('root', c.c_void_p),
-                        ('length', c.c_ulong), ('name', c.c_byte * len(encoded))]
-
-        info = Rename(3, None, len(encoded))
-        c.memmove(c.addressof(info) + Rename.name.offset, encoded, len(encoded))
-        if not api.SetFileInformationByHandle(handle, 22, c.byref(info), c.sizeof(info)):
-            raise c.WinError(c.get_last_error())
-    finally:
-        api.CloseHandle(handle)
+    from codeguard.modules.windows_rename import move
+    move(stage, target, mark, replace=True)
 
 
 def swap(root, path, record, data, guard, restore=False, *, journal=None):

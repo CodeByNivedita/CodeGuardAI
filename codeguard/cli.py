@@ -393,6 +393,53 @@ def sandbox_snapshot():
     _show_outcome(run_snapshot(Orchestrator(Path.cwd()), confirm=_confirm_plan))
 
 
+@app.command("linked-local")
+def linked_local(apply: bool = False):
+    """Review a local integer-rule proposal with real TestGuard. Never calls a model."""
+    from codeguard.modules import coordinated, testguard
+    from codeguard.modules.unified_agent import approve
+    from codeguard.verification.session_summary import summary, render
+    if not _interactive():
+        raise typer.Exit(3)
+    controller = Orchestrator(Path.cwd())
+    typer.echo("Local rules | real Docker | no AI call | LIVE PUBLICATION BLOCKED")
+    result = coordinated.run(controller, testguard.identity(controller.root), "Hinglish",
+                             "apply" if apply else "proposal", None, approve, typer.echo,
+                             linked=True, local_rules=True)
+    typer.echo(result.status + " " + result.reason)
+    if result.status != "SUCCESS":
+        raise typer.Exit(result.exit_code or 1)
+    report = summary(controller, result.session_id)
+    typer.echo(render(report))
+    if report["proof"] != "MATCH" or report["kind"] != ("APPLIED" if apply else "PROPOSAL"):
+        raise typer.Exit(1)
+
+
+@app.command("repo-map")
+def repository_map():
+    """Read local Python structure and static test associations without running project code."""
+    import json
+    from codeguard.modules.advanced import repository_map as analyze
+    try:
+        typer.echo(json.dumps(analyze(Path.cwd()), indent=2, ensure_ascii=True))
+    except Exception:
+        typer.echo("Incomplete, changed or unsupported Python snapshot.", err=True)
+        raise typer.Exit(1)
+
+
+@app.command("generate-test")
+def generate_test(target: str, cloud: bool = False, linked: bool = False):
+    """Preview one extra integer test for module.py::function using a passing suite."""
+    from codeguard.llm import Planner
+    from codeguard.modules.generated_checks import propose
+    from codeguard.modules.unified_agent import approve
+    if not cloud or not _interactive():
+        typer.echo("Interactive --cloud and separate approvals required.", err=True)
+        raise typer.Exit(3)
+    _show_outcome(propose(Orchestrator(Path.cwd()), target, Planner(_cloud_settings(True)),
+                          approve, linked=linked))
+
+
 @app.command("agent")
 def unified_agent(request: str, cloud: bool = False, apply: bool = False):
     """One local Ask or explicit supervised Do repair on a supported fixture."""

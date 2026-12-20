@@ -18,12 +18,13 @@ def number(node):
     return isinstance(node, ast.Constant) and type(node.value) is int and abs(node.value) <= 9999
 
 
-def inspect_fixture(root, identity, goal=None):
+def inspect_fixture(root, identity, goal=None, *, linked=False):
     from codeguard.modules.recovery import signature
 
     snap = tg.capture(root, identity)
     require(not snap.omitted and 2 <= len(snap.paths) <= 33)
     nested = any("/" in p for p in snap.paths)
+    require(not linked or nested)
     texts = {}
     for path, data in zip(snap.paths, json.loads(snap.contents)):
         require(nested or re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*\.py', path))
@@ -36,14 +37,14 @@ def inspect_fixture(root, identity, goal=None):
     if nested:
         from codeguard.modules.repository_repair import analyze, check_layout
         check_layout(root, identity)
-        file, functions, links, test_paths = analyze(texts, goal)
+        file, functions, links, test_paths = analyze(texts, goal, linked=linked)
     else:
         file, = [p for p in texts if not p.startswith('test_')]
         signature(texts[file])
         fn = ast.parse(texts[file]).body[0]
         require(not fn.args.defaults and not fn.args.posonlyargs)
         test_paths = [p for p in texts if p != file]
-    require(not file.lower().startswith('test_') and not file.lower().endswith('_test.py')
+    require(linked or not file.lower().startswith('test_') and not file.lower().endswith('_test.py')
             and file.lower() != 'conftest.py')
     owners, inputs = {}, {}
     lines = {}
@@ -84,7 +85,7 @@ def inspect_fixture(root, identity, goal=None):
             lines[node] = assertion.lineno
             expected_values[node] = ast.literal_eval(expected)
     require(len(lines) >= 2)
-    if nested:
+    if nested and not linked:
         require(list(owners.values()).count(file) >= 2)
         fn = functions[file]
     first, *others = lines
@@ -93,7 +94,7 @@ def inspect_fixture(root, identity, goal=None):
         raise FileExistsError
     files, checks, _ = json.loads(payload)
     manifest.pop('expected_line')
-    manifest.update(file=file, files=paths, assertions=lines, function=fn.name,
+    manifest.update(file=file, files=paths, assertions=lines, function=None if linked else fn.name,
                     expected_values=expected_values)
     if nested:
         manifest.update(owners=owners, imports=links, inputs=inputs, request=goal)

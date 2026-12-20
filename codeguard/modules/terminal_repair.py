@@ -82,6 +82,15 @@ def advice(root, expected, phrase):
 
 def route(text, execute, root, expected, controller, guard, confirm, progress):
     phrase = re.sub(r"[.।]$", "", " ".join(text.lower().split()))
+    from codeguard.modules import advanced
+    if phrase in advanced.REQUESTS:
+        lang, stage = advanced.REQUESTS[phrase]
+        if not execute:
+            return Outcome("SUCCESS", reason="No execution. Use do diagnose linked tests.")
+        if identity(root) != expected or (stage != "diagnose" and guard is None):
+            return Outcome("DENIED", reason="Check project identity and cloud permission.")
+        from codeguard.modules.coordinated import run
+        return run(controller, expected, lang, stage, guard, confirm, progress, "local", linked=True)
     from codeguard.modules.general_repair import GOAL, REQUESTS
     if phrase in REQUESTS:
         lang, stage = REQUESTS[phrase]

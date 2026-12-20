@@ -25,6 +25,9 @@ def classify(request):
     if verb == "ask":
         return "ask", text
     phrase = re.sub(r"[.।]$", "", " ".join(text.lower().split()))
+    from codeguard.modules import advanced
+    if phrase in advanced.REQUESTS:
+        return advanced.REQUESTS[phrase][1], text
     from codeguard.modules.general_repair import REQUESTS
     if phrase in REQUESTS:
         return REQUESTS[phrase][1], text
