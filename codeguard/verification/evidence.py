@@ -26,7 +26,7 @@ def fingerprint(value):
 def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
-    names = ('modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
+    names = ('modules/general_repair', 'modules/unified_agent', 'modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
              'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
@@ -109,7 +109,17 @@ def build(plan, data, report, identity, rules):
         require('cleanup_unknown' not in result and all(
             result[k] == baseline[k] for k in ('python', 'pytest')))
     require(rules == policy())
-    nested = '/' in report['file']
+    from codeguard.modules import general_repair as gr
+    general = report.get('discovery', {}).get('request') == gr.GOAL
+    if general:
+        fields = gr.index({p: base64.b64decode(v, validate=True).decode('ascii').replace('\r\n', '\n')
+                           for p, v in old})
+        require(all(report['discovery'][key] == value for key, value in fields.items()))
+        selected = gr.select(report['discovery'], checks[0])
+        require(selected == report['discovery'])
+        gr.validate_change(base64.b64decode(old[index][1], validate=True),
+                           base64.b64decode(new[index][1], validate=True), selected['function'])
+    nested = general or '/' in report['file']
     if nested:
         scope = report['discovery']
         require(scope['owners'][checks[0]] == report['file'] == scope['file']
