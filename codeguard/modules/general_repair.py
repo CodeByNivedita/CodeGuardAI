@@ -5,6 +5,8 @@ import json
 import re
 import sys
 
+from codeguard.modules.repair_context import bind
+
 from codeguard.llm.advice import safe
 from codeguard.modules import testguard as tg
 from codeguard.modules.discovery import number, require
@@ -157,15 +159,17 @@ def index(texts):
             require(isinstance(stmt, ast.Assert) and stmt.msg is None and stmt.lineno == stmt.end_lineno)
             expr = stmt.test
             require(isinstance(expr, ast.Compare) and len(expr.ops) == 1
-                    and isinstance(expr.ops[0], ast.Eq) and scalar(expr.comparators[0]))
-            call = expr.left
+                    and isinstance(expr.ops[0], ast.Eq))
+            call, expected = expr.left, expr.comparators[0]
+            if isinstance(expected, ast.Call):
+                call, expected = expected, call
+            require(scalar(expected))
             require(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                    and call.func.id in aliases and not call.keywords and all(map(scalar, call.args)))
+                    and call.func.id in aliases)
             owner, symbol = aliases[call.func.id]
-            require(len(call.args) == len(modules[owner][symbol].args.args))
             owners[node], symbols[node], lines[node] = owner, symbol, stmt.lineno
-            inputs[node] = [ast.literal_eval(v) for v in call.args]
-            values[node] = ast.literal_eval(expr.comparators[0])
+            inputs[node] = bind(call, modules[owner][symbol], scalar)
+            values[node] = ast.literal_eval(expected)
     require(len(lines) >= 2)
     return dict(owners=owners, symbols=symbols, assertions=lines, inputs=inputs, expected_values=values)
 

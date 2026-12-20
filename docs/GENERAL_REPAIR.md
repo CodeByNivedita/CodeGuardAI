@@ -56,3 +56,33 @@ expression can change. One retry is possible on the same failure.
 Passing a finite suite cannot establish correctness on unseen inputs.
 Exceptions, ambiguous failures, frameworks and broad multi-file changes
 are outside this mode. Existing specialized repair routes remain separate.
+
+## Evidence-guided general repair (69–72)
+
+The same general commands accept mixed positional and named literal arguments
+and equality in either direction. For example, with a direct import of
+remaining(total, used), use `assert 7 == remaining(used=3, total=10)`.
+The binder rejects duplicate, missing, unknown, unpacked and executable
+arguments before running tests.
+
+After two consistent failures, diagnosis reports potential data dependencies
+and early guard lines in the implementation file (one-based). These are a
+static slice, not a runtime trace. Direct import aliases in all supported
+test modules resolve to a specific path and function. The context ranks
+passing controls by number of differing arguments, then integer distance
+and test identifier. Up to three numeric or Boolean controls accompany
+the selected function, failure and dependency summary. Other test source,
+names and file paths stay local. Inspect the entire packet before approval.
+The paid proposal includes a model hypothesis. Tests establish observed
+behavior only. Local diagnosis remains model-free.
+
+An isolated candidate may retry once if only the identical assertion still
+fails with all controls passing. The new paid review includes the rejected
+return, failure classification and protected count. Cancel to avoid the
+second charge. Changed snapshots, new failures and ambiguous results stop
+the attempt. Each proposal requires its own consent and usage event in
+the proof audit. A change to these rules may make old proofs stale.
+
+Run python -B -m unittest tests.test_intelligent_repair for simulations.
+They use temporary fixtures, simulated consent, responses and Docker results.
+Real model, Docker, scanner and release checks require separate verification.
