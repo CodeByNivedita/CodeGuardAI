@@ -76,7 +76,7 @@ def signature(text):
     return text[:-1].rsplit('\n', 1)[0], ast.dump(fn.body[-1].value)
 
 
-def analyze(texts, goal):
+def analyze(texts, goal, *, linked=False):
     modules, tests, links = {}, {}, {}
     for path, text in texts.items():
         require(PATH.fullmatch(path))
@@ -110,6 +110,9 @@ def analyze(texts, goal):
         require(file in modules and modules[file][0].name == symbol)
         links[path] = file
     candidates = set(links[p] for p in tests.values())
+    if linked:
+        require(goal is None and any(links.get(c) in candidates for c in candidates))
+        return None, {p: value[0] for p, value in modules.items()}, links, tuple(tests.values())
     if goal is not None:
         from codeguard.modules.terminal_repair import ROUTES
         phrase = ' '.join(goal.lower().split()).rstrip('.।')

@@ -26,7 +26,7 @@ def fingerprint(value):
 def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
-    names = ('modules/general_repair', 'modules/unified_agent', 'modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
+    names = ('modules/windows_rename', 'modules/linked_rules', 'modules/advanced', 'modules/general_repair', 'modules/unified_agent', 'modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
              'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
@@ -39,7 +39,7 @@ def receipt(store, sid):
     return sp.location(store).with_name('proof-' + sid + '.json')
 
 
-def audit(store, sid, kind, attempts, pair=False):
+def audit(store, sid, kind, attempts, pair=False, *, rule_mode=False):
     session = store.get_session(sid)
     require(session.status == STATES[kind])
     rows = store.list_events(sid, limit=200)
@@ -54,7 +54,13 @@ def audit(store, sid, kind, attempts, pair=False):
         sequence += ['RECOVERY_RETRYABLE']
         if pair:
             sequence += ['FIX_CONSENT']
-    if pair:
+    if rule_mode:
+        require(pair and attempts == 1 and events.count('FIX_ACCEPTED') == 1
+                and events.count('FIX_CONSENT') == 1 and 'USAGE' not in events
+                and 'PAIR_CONFIRM_APPROVED' not in events and 'RECOVERY_RETRYABLE' not in events)
+        sequence.append('FIX_ACCEPTED')
+    elif pair:
+        require('FIX_ACCEPTED' not in events)
         sequence.insert(sequence.index('FIX_CONSENT') + 1, 'USAGE')
         if attempts == 2:
             sequence.append('USAGE')
@@ -154,6 +160,11 @@ def validate_pair(payload, trials, targets, scope, baseline, results, remaining=
     failures = [c for c, r in zip(checks, baseline['results']) if r == 'ASSERT']
     require(len(failures) == 2 and {scope['owners'][c] for c in failures} == set(targets)
             and baseline['results'].count('PASS') == len(checks)-2)
+    if scope.get('linked'):
+        from codeguard.modules import advanced
+        selected, pair = advanced.select(scope, rows, failures)
+        require(selected == scope and pair == targets)
+        advanced.check_edits(trials[-1], targets)
     if remaining is not None:
         require(0 <= remaining < len(checks) and checks[remaining] in failures)
     for i, selected in enumerate((targets[:1], targets[1:], targets)):
@@ -192,8 +203,10 @@ def current(store, record):
 
 
 def persist(store, sid, kind, evidence, report):
+    from codeguard.modules.linked_rules import MODE
     record = dict(evidence, sid=sid, project=store.project_key, kind=kind,
-                  audit=audit(store, sid, kind, evidence['attempts'], 'pair' in evidence))
+                  audit=audit(store, sid, kind, evidence['attempts'], 'pair' in evidence,
+                              rule_mode=evidence.get('mode') == MODE))
     if kind != 'PROPOSAL':
         require(report['patch']['before'] == record['before']
                 and report['patch']['after'] == record['after'])
@@ -224,7 +237,9 @@ def verify(controller, sid):
             return Outcome('CONFLICT', sid, 'Earlier proof policy. Reverify.')
         require(record['format'] == FORMAT and record['sid'] == sid and kind in STATES
                 and record['project'] == store.project_key and controller.root == store.project)
-        require(record['audit'] == audit(store, sid, kind, record['attempts'], 'pair' in record))
+        from codeguard.modules.linked_rules import MODE
+        require(record['audit'] == audit(store, sid, kind, record['attempts'], 'pair' in record,
+                                          rule_mode=record.get('mode') == MODE))
     except Exception:
         return Outcome('INCONCLUSIVE', reason='Proof missing, invalid or audit unavailable.')
     try:
@@ -235,6 +250,8 @@ def verify(controller, sid):
                'config', 'policy', 'checks', 'assertion_line', 'baseline', 'candidate_result',
                'python', 'pytest', 'attempts')}
     if 'pair' in record:
+        if record.get('mode') == MODE:
+            summary['proposal_source'] = MODE
         summary.update(pair=record['pair'], states=record['states'], trials=record['trials'])
     summary.update(receipt=fingerprint(record), post_check=record.get('post_check', 'NOT_RUN'),
                    approvals=record['audit']['approvals'], finished_ms=record['audit']['finished_ms'],

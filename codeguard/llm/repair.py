@@ -41,7 +41,12 @@ class Pair(Strict):
     caller: str = Field(min_length=1, max_length=320)
 
 
-def read(data, *, pair=False):
+class GeneratedCase(Strict):
+    arguments: list[int] = Field(min_length=1, max_length=6)
+    expected: int
+
+
+def read(data, *, pair=False, case=False):
     choices = data["choices"]
     if type(choices) is not list or len(choices) != 1:
         raise ValueError
@@ -53,6 +58,11 @@ def read(data, *, pair=False):
             or type(msg["content"]) is not str):
         raise ValueError
     # Scan decoded fields. Escaped JSON newlines can resemble Windows paths.
+    if case:
+        result = GeneratedCase.model_validate(provider.decode(msg["content"].encode()))
+        if any(abs(x) > 9999 for x in [*result.arguments, result.expected]):
+            raise ValueError
+        return result
     if pair:
         result = Pair.model_validate(provider.decode(msg["content"].encode()))
         if not all(map(advice.safe, (result.helper, result.caller))):
