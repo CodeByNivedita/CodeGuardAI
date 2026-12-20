@@ -27,13 +27,27 @@ import {
   LockKeyhole,
   Cloud,
   Terminal,
+  Bug,
+  PlusCircle,
+  ScanSearch,
+  FlaskConical,
+  Brain,
+  GitFork,
+  Settings as SettingsIcon,
+  Database,
 } from "lucide-react";
 import { Slot } from "@radix-ui/react-slot";
 import { cva } from "class-variance-authority";
 import { twMerge } from "tailwind-merge";
 import "./style.css";
+import "./workflow.css";
 import AgentWorkspace from "./AgentWorkspace";
 import WorkspaceHome from "./WorkspaceHome";
+import Workflow, { TASKS, type TaskId } from "./Workflow";
+import Repositories from "./Repositories";
+import AgentMemory from "./AgentMemory";
+import { authFetch, type Readiness } from "./lifecycle";
+import type {Imported} from "./RepoAgent";
 
 const styles = cva(
   "inline-flex items-center justify-center gap-2 rounded-lg transition-colors disabled:opacity-40",
@@ -89,13 +103,21 @@ if (location.hash) {
 import RepositoryDoctor from "./RepositoryDoctor";
 const pages = [
   "Dashboard",
-  "Command center",
+  "Command Centre",
   "History",
-  "Safety policy",
+  "Safety & Approvals",
   "Usage",
   "Repository Doctor",
-  "Agent activity & evidence",
+  "Activity & Evidence",
   "Agent Workspace",
+  "Repositories",
+  "Agent Memory",
+  "Fix Bug",
+  "Add Feature",
+  "Security Audit",
+  "Analyse Code",
+  "Generate Tests",
+  "Refactor Code",
 ];
 const icons = [
   LayoutGrid,
@@ -106,7 +128,36 @@ const icons = [
   FolderGit2,
   Activity,
   CodeXml,
+  GitFork,
+  Brain,
+  Bug,
+  PlusCircle,
+  ShieldCheck,
+  ScanSearch,
+  FlaskConical,
+  CodeXml,
 ];
+
+/**
+ * Sidebar structure from the V2 report: the workflows are separated rather
+ * than stacked onto one crowded page, and each group answers a different
+ * question — where am I working, what am I doing, and what has been recorded.
+ */
+const GROUPS: { label: string; items: number[] }[] = [
+  { label: "WORKSPACE", items: [0, 8, 1] },
+  { label: "DEVELOPMENT", items: [10, 11, 12, 13, 14, 15] },
+  { label: "MANAGEMENT", items: [9, 6, 2, 3, 4, 5, 7] },
+];
+
+/** Development page index to the task the shared workflow should run. */
+const WORKFLOW_PAGES: Record<number, TaskId> = {
+  10: "fix",
+  11: "feature",
+  12: "security",
+  13: "analyse",
+  14: "tests",
+  15: "refactor",
+};
 const templates = ["git status", "git branch --show-current"];
 function Terrain() {
   const lines = Array.from({ length: 43 }, (_, j) =>
@@ -151,6 +202,8 @@ function Terrain() {
 type ActivityFrame = { activity: string; detail: string; done: number; total: number };
 
 function App() {
+  const [imported,setImported] = useState<Imported|null>(null);
+  const [ready, setReady] = useState<Readiness | null>(null);
   const [timeline, updateTimeline] = useState<ActivityFrame[]>([]);
   const [language, setLanguage] = useState("English");
   const progress = timeline.at(-1);
@@ -168,6 +221,21 @@ function App() {
     [loading, refresh] = useState(true);
   const auto = mode === "autofix";
   const fixMode = auto || mode === "fix";
+  // The global header reads one shared source of truth, so every page shows the
+  // same repository, commit and runtime readiness.
+  useEffect(() => {
+    let cancelled = false;
+    authFetch("/api/v2/readiness")
+      .then((body) => {
+        if (!cancelled) setReady(body);
+      })
+      .catch(() => {
+        if (!cancelled) setReady(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [imported?.workspace, page]);
   const [repoResult, setRepoResult] = useState("");
   const [repoBusy, setRepoBusy] = useState(false);
   const chat = useRef(crypto.randomUUID().replaceAll("-", ""));
@@ -398,24 +466,30 @@ function App() {
             <X />
           </button>
         </div>
-        <label>WORKSPACE</label>
-        {[7, 0, 1, 5, 6, 2, 3, 4].map((i) => {
-          const p = pages[i];
-          const Icon = icons[i];
-          return (
-            <button
-              key={p}
-              className={"nav " + (page === i ? "active" : "")}
-              onClick={() => {
-                go(i);
-                menu(false);
-              }}
-            >
-              <Icon />
-              {p}
-            </button>
-          );
-        })}
+        <div className="navgroups">
+          {GROUPS.map((group) => (
+            <div key={group.label}>
+              <label>{group.label}</label>
+              {group.items.map((i) => {
+                const p = pages[i];
+                const Icon = icons[i];
+                return (
+                  <button
+                    key={p}
+                    className={"nav " + (page === i ? "active" : "")}
+                    onClick={() => {
+                      go(i);
+                      menu(false);
+                    }}
+                  >
+                    <Icon />
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
         <footer>
           <HardDrive />
           <div>
@@ -448,6 +522,45 @@ function App() {
             <RefreshCw className={loading ? "animate-spin" : ""} />
           </button>
         </header>
+        <div className="wf-bar globalbar">
+          <span className="wf-chip">
+            <FolderGit2 />
+            {imported ? (
+              <>
+                <b>{imported.repository}</b>
+                {" · "}
+                {imported.commit.slice(0, 12)}
+              </>
+            ) : (
+              <>
+                <b>{data.project}</b> · local workspace
+              </>
+            )}
+          </span>
+          {imported && (
+            <span className="wf-chip">
+              <GitBranch />
+              {imported.report?.blocked ? "source view" : "pinned commit"}
+            </span>
+          )}
+          <span
+            className={
+              "wf-chip " +
+              (ready?.runtime?.startsWith("pinned") ? "ok" : "warn")
+            }
+          >
+            <Layers />
+            {ready?.runtime || "runtime unknown"}
+          </span>
+          <span className={"wf-chip " + (data.cloud ? "ok" : "warn")}>
+            <Cloud />
+            {data.cloud ? "model configured" : "model disabled"}
+          </span>
+          <span className={"wf-chip " + (ready?.memory ? "ok" : "warn")}>
+            <Database />
+            {ready?.memory ? "memory ready" : "memory unavailable"}
+          </span>
+        </div>
         <motion.section
           key={page}
           initial={{ opacity: 0.4, y: 4 }}
@@ -455,12 +568,37 @@ function App() {
           transition={{ duration: 0.2 }}
         >
           {err && <p role="alert">{err}</p>}
-          {page === 7 ? (
-            <WorkspaceHome project={data.project} busy={busy || !!err} onDashboard={() => go(0)} onTask={(nextMode, text) => {
-              if (busy || err) return;
-              if (nextMode === "policy") { go(3); return; }
-              choose(nextMode); write(text); setRepoResult(""); updateTimeline([]); consent(false); go(1);
-            }} />
+          {WORKFLOW_PAGES[page] ? (
+            <Workflow
+              task={WORKFLOW_PAGES[page]}
+              project={data.project}
+              imported={imported}
+              cloud={data.cloud}
+              busy={busy || !!err}
+              onOpenRepositories={() => go(8)}
+            />
+          ) : page === 8 ? (
+            <Repositories
+              imported={imported}
+              onImported={setImported}
+              busy={busy || !!err}
+              cloud={data.cloud}
+              onStartWork={() => go(10)}
+            />
+          ) : page === 9 ? (
+            <AgentMemory />
+          ) : page === 7 ? (
+            <WorkspaceHome
+              project={data.project}
+              busy={busy || !!err}
+              cloud={data.cloud}
+              imported={imported}
+              onImported={setImported}
+              onDashboard={() => go(0)}
+              onRepositories={() => go(8)}
+              onWorkflow={() => go(10)}
+              onMemory={() => go(9)}
+            />
           ) : page === 0 ? (
             <div className="hero">
               <Terrain />
@@ -518,6 +656,32 @@ function App() {
               ) : (
                 <p>No recorded usage yet.</p>
               )}
+            </article>
+          )}
+          {page === 1 && (
+            <article>
+              <h2>
+                <SquareTerminal />
+                Start a workflow
+              </h2>
+              <p>
+                The Command Centre routes a request to the workflow that owns it,
+                rather than embedding every development interface on one page.
+              </p>
+              <div className="cc-routes">
+                {Object.entries(WORKFLOW_PAGES).map(([index, task]) => {
+                  const Icon = icons[Number(index)];
+                  return (
+                    <button key={task} onClick={() => go(Number(index))}>
+                      <b>
+                        <Icon />
+                        {TASKS[task].name}
+                      </b>
+                      <span>{TASKS[task].purpose}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </article>
           )}
           <div className={page === 0 ? "gridpanels" : ""}>

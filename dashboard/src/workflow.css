@@ -1,0 +1,479 @@
+/* V2 workflow surfaces. Keeps the existing dark identity; separates the
+   workflows so each page has one primary action. */
+
+.wf {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+.wf-head h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.wf-head p {
+  margin: 4px 0 0;
+  color: var(--dim);
+}
+.wf-panel {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  background: #151f30;
+  border: 1px solid #29374b;
+  border-radius: 14px;
+}
+.wf-panel h3 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.wf-panel label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+.wf-panel input,
+.wf-panel textarea,
+.wf-panel select {
+  width: 100%;
+  background: #0b1120;
+  border: 1px solid #37465d;
+  border-radius: 8px;
+  padding: 11px;
+  color: #e5edf8;
+  resize: vertical;
+  font: inherit;
+}
+.wf-panel pre {
+  background: #0b1120;
+  border: 1px solid #27354a;
+  border-radius: 8px;
+  padding: 12px;
+  overflow: auto;
+  max-height: 340px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wf-panel code {
+  color: #a9c4e8;
+  overflow-wrap: anywhere;
+}
+.wf-panel summary {
+  cursor: pointer;
+  color: #a9c4e8;
+  font-weight: 600;
+}
+.wf-panel details {
+  border-top: 1px solid #22304400;
+  padding-top: 4px;
+}
+.wf-note {
+  color: var(--dim);
+  font-size: 12px;
+  margin: 0;
+}
+.wf-meta {
+  color: var(--dim);
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.wf-panel label.wf-checkbox {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-weight: 400;
+  color: #cbd5e1;
+}
+.wf-panel label.wf-checkbox input {
+  width: auto;
+  margin-top: 3px;
+}
+.wf-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.wf-run span {
+  color: var(--dim);
+  font-size: 12px;
+}
+.wf-run button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #1f2b3f;
+  border: 1px solid #37465d;
+  color: #e5edf8;
+  padding: 10px 16px;
+  border-radius: 8px;
+}
+.wf-run button.wf-primary,
+.wf-panel > .wf-run > button:last-child {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: white;
+}
+.wf-link {
+  color: #93c5fd;
+  text-decoration: underline;
+}
+
+/* ------------------------------------------------------------- progress */
+
+.wf-track {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.wf-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid #27354a;
+  color: var(--dim);
+  font-size: 12px;
+}
+.wf-step i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #37465d;
+}
+.wf-step.done {
+  color: #cbd5e1;
+  border-color: #2f4a63;
+}
+.wf-step.done i {
+  background: var(--mint);
+}
+.wf-step.active {
+  color: #bfdbfe;
+  border-color: #3b82f6;
+  background: #16263f;
+}
+.wf-step.active i {
+  background: #60a5fa;
+  animation: wf-pulse 1.4s ease-in-out infinite;
+}
+@keyframes wf-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.wf-log {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dim);
+  font-size: 12px;
+  display: grid;
+  gap: 3px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+/* -------------------------------------------------------------- outcome */
+
+.wf-outcome {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid #29374b;
+  background: #111b2b;
+}
+.wf-outcome strong {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+}
+.wf-outcome p {
+  margin: 0;
+  color: #cbd5e1;
+}
+.wf-outcome.tone-proven {
+  border-color: #2f6f55;
+  background: #0f2219;
+}
+.wf-outcome.tone-proven strong {
+  color: var(--mint);
+}
+.wf-outcome.tone-warn {
+  border-color: #7a5a2f;
+  background: #221a0f;
+}
+.wf-outcome.tone-warn strong {
+  color: #fbbf5a;
+}
+.wf-outcome.tone-fail {
+  border-color: #7a3030;
+  background: #210f0f;
+}
+.wf-outcome.tone-fail strong {
+  color: #f87171;
+}
+.wf-outcome.tone-running strong {
+  color: #93c5fd;
+}
+.wf-proof {
+  font-size: 12px;
+  color: var(--mint) !important;
+}
+.wf-proof.wf-unproven {
+  color: #fbbf5a !important;
+}
+.wf-action {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13px;
+  color: #bfdbfe !important;
+}
+.wf-action svg {
+  margin-top: 3px;
+}
+
+/* ------------------------------------------------------------ retrieval */
+
+.wf-sources {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.wf-sources li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.wf-sources em {
+  color: var(--dim);
+  font-style: normal;
+}
+.wf-tier {
+  font-size: 10px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #37465d;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.wf-tier-definition {
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.wf-tier-test {
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+.wf-tier-named-path {
+  border-color: #a78bfa;
+  color: #c4b5fd;
+}
+.wf-gap {
+  font-size: 12px;
+  color: #fbbf5a;
+  margin: 6px 0;
+}
+.wf-gap strong {
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  font-size: 10px;
+  margin-right: 6px;
+}
+.wf-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  border: 1px solid #37465d;
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: var(--dim);
+}
+.wf-badge.proven {
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.wf-diff {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.wf-candidate {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border: 1px dashed #37465d;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.wf-candidate p {
+  margin: 0;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.wf-review pre {
+  max-height: 260px;
+}
+
+/* ------------------------------------------------------- global header */
+
+.wf-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--dim);
+}
+.wf-bar b {
+  color: #e5edf8;
+  font-weight: 600;
+}
+.wf-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid #27354a;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.wf-chip.ok {
+  border-color: #2f6f55;
+  color: var(--mint);
+}
+.wf-chip.warn {
+  border-color: #7a5a2f;
+  color: #fbbf5a;
+}
+.wf-chip svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ------------------------------------------------------------- tables */
+
+.wf-rows {
+  display: grid;
+  gap: 10px;
+}
+.wf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: #111b2b;
+  border: 1px solid #27354a;
+  border-radius: 10px;
+}
+.wf-row div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.wf-row small {
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.wf-row .wf-run {
+  justify-content: flex-end;
+}
+.wf-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+.wf-counts article {
+  padding: 12px;
+  background: #111b2b;
+  border: 1px solid #27354a;
+  border-radius: 10px;
+}
+.wf-counts b {
+  display: block;
+  font-size: 20px;
+}
+.wf-counts span {
+  color: var(--dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+}
+
+@media (max-width: 640px) {
+  .wf-panel {
+    padding: 15px;
+  }
+  .wf-track {
+    gap: 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wf-step.active i {
+    animation: none;
+  }
+}
+
+/* Sidebar groups and the persistent repository/runtime bar. */
+.navgroups {
+  display: grid;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.navgroups label {
+  margin-top: 0;
+}
+.globalbar {
+  padding: 8px 20px 0;
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+}
+
+/* Command Centre routing cards. */
+.cc-routes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.cc-routes button {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  padding: 14px;
+  background: #111b2b;
+  border: 1px solid #27354a;
+  border-radius: 11px;
+}
+.cc-routes button:hover {
+  border-color: #3b82f6;
+}
+.cc-routes button b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cc-routes button span {
+  color: var(--dim);
+  font-size: 12px;
+}

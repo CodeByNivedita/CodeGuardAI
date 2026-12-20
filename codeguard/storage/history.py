@@ -132,9 +132,15 @@ def read_private_runtime(folder, project):
     return data.decode("utf-8")
 
 
-def _prepare(folder, project, initialize):
+def prepare_private_db(folder, project, name, initialize):
+    """Validate the private folder and return a user-only database path.
+
+    Shared by every local database so the ACL, reparse-point and link checks
+    have exactly one implementation. `name` is a trusted constant file name.
+    """
+    _require(type(name) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,30}\.db", name))
     _private_folder(folder, project, initialize)
-    db = folder / "history.db"
+    db = folder / name
     for suffix in ("-journal", "-wal", "-shm"):
         side = db.with_name(db.name + suffix)
         if os.path.lexists(side):
@@ -143,6 +149,10 @@ def _prepare(folder, project, initialize):
         os.close(os.open(db, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     _inspect(db)
     return db
+
+
+def _prepare(folder, project, initialize):
+    return prepare_private_db(folder, project, "history.db", initialize)
 
 
 _SCHEMA = (

@@ -24,9 +24,39 @@ unchanged, and a simulated receipt cannot pass production verification.
 It then runs 20 offline cases. Look for **OFFLINE_PASS**. The command does
 not install dependencies, start the dashboard or edit your project files.
 
+[Version 2 architecture](docs/V2_ARCHITECTURE.md) ·
 [Three-minute walkthrough](docs/MVP_WALKTHROUGH.md) ·
 [Readiness and limits](docs/MVP_STATUS.md) ·
 [Security design](docs/SECURITY.md)
+
+## Version 2
+
+The dashboard is organised into Workspace, Development and Management groups.
+Connect a repository once and every workflow shares it, with the active branch,
+commit and runtime readiness shown in a global header.
+
+All six development workflows run through one orchestrator and one lifecycle:
+
+```
+IMPORTED → ANALYSING → PLANNING → EDITING → TESTING
+   → VERIFIED · CANDIDATE · REPORTED · NO_PATCH · BLOCKED · FAILED
+```
+
+Only `VERIFIED` is ever described as a repair, and it requires runtime evidence
+bound to the exact diff and commit. A blocked task always shows the action that
+clears it.
+
+Source selection is symbol-aware: exact definitions first, then the tests that
+exercise them, then ranking. Measure it with
+
+```powershell
+.\.venv\Scripts\python.exe -B -m benchmarks.retrieval
+```
+
+Durable memory lives beside the audit history in the same private folder. It
+keeps hashes, symbol names, line ranges and identifier terms — never file
+contents or credentials — and the Agent Memory tab inspects, limits and deletes
+it.
 
 ## New Windows checkout
 

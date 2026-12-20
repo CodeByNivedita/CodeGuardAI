@@ -100,7 +100,9 @@ def create_app(controller, key, guard=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     busy = threading.Lock()
     from dashboard.import_agent import attach
-    register = attach(app, key, HOST, ORIGIN, busy, guard)
+    register, registry = attach(app, key, HOST, ORIGIN, busy, guard, controller)
+    from dashboard.workspace_api import attach_workspace, ACTIONS as V2_ACTIONS
+    attach_workspace(app, key, HOST, ORIGIN, busy, controller, registry, guard=guard)
     conversations = {}
     try:
         scan_root = canonicalize_root(controller.root)
@@ -145,7 +147,7 @@ def create_app(controller, key, guard=None):
         h = request.headers
         if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
                 or (request.method != "GET" and not (
-                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence", "/api/agent-proof", "/api/github-import")
+                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence", "/api/agent-proof", "/api/github-import") + V2_ACTIONS
                     and h.get("origin") == ORIGIN))):
             return Response(status_code=403)
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
@@ -305,14 +307,16 @@ def create_app(controller, key, guard=None):
     @app.get("/api/github-preview")
     async def github_preview(url: str, branch: str = ""):
         from dashboard.github_preview import preview
+        from dashboard.github_import import failure
         if len(url) > 256 or len(branch) > 256:
             return Response(status_code=400)
         if not busy.acquire(blocking=False):
             return Response(status_code=409)
         try:
             return await asyncio.to_thread(preview, url, branch)
-        except Exception:
-            return Response(status_code=400)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error":failure(exc)},status_code=400)
         finally:
             busy.release()
 
