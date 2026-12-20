@@ -76,6 +76,9 @@ class CommandGuard:
 
         return controller.run_action(None, prepare=prepare)
 
+    def repository_task(self, packet, *, audit):
+        return self._planner.repository_task(packet, audit=audit)
+
     def review_function(self, text, *, audit):
         """A single advice-only request sharing the active planner limits."""
         answer, error = self._planner.answer(text, [], audit=audit, review=True)
