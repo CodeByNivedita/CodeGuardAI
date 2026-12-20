@@ -33,6 +33,7 @@ import { cva } from "class-variance-authority";
 import { twMerge } from "tailwind-merge";
 import "./style.css";
 import AgentWorkspace from "./AgentWorkspace";
+import WorkspaceHome from "./WorkspaceHome";
 
 const styles = cva(
   "inline-flex items-center justify-center gap-2 rounded-lg transition-colors disabled:opacity-40",
@@ -87,13 +88,14 @@ if (location.hash) {
 }
 import RepositoryDoctor from "./RepositoryDoctor";
 const pages = [
-  "Overview",
+  "Dashboard",
   "Command center",
   "History",
   "Safety policy",
   "Usage",
   "Repository Doctor",
-  "Agent workspace",
+  "Agent activity & evidence",
+  "Agent Workspace",
 ];
 const icons = [
   LayoutGrid,
@@ -103,6 +105,7 @@ const icons = [
   ChartNoAxesCombined,
   FolderGit2,
   Activity,
+  CodeXml,
 ];
 const templates = ["git status", "git branch --show-current"];
 function Terrain() {
@@ -153,7 +156,7 @@ function App() {
   const progress = timeline.at(-1);
   const [data, set] = useState<State>(),
     [err, error] = useState(""),
-    [page, go] = useState(0),
+    [page, go] = useState(7),
     [open, menu] = useState(false),
     [busy, wait] = useState(false),
     [cloud, consent] = useState(false),
@@ -396,7 +399,8 @@ function App() {
           </button>
         </div>
         <label>WORKSPACE</label>
-        {pages.map((p, i) => {
+        {[7, 0, 1, 5, 6, 2, 3, 4].map((i) => {
+          const p = pages[i];
           const Icon = icons[i];
           return (
             <button
@@ -451,7 +455,13 @@ function App() {
           transition={{ duration: 0.2 }}
         >
           {err && <p role="alert">{err}</p>}
-          {page === 0 ? (
+          {page === 7 ? (
+            <WorkspaceHome project={data.project} busy={busy || !!err} onDashboard={() => go(0)} onTask={(nextMode, text) => {
+              if (busy || err) return;
+              if (nextMode === "policy") { go(3); return; }
+              choose(nextMode); write(text); setRepoResult(""); updateTimeline([]); consent(false); go(1);
+            }} />
+          ) : page === 0 ? (
             <div className="hero">
               <Terrain />
               <label>
