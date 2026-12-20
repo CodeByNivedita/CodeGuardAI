@@ -77,7 +77,7 @@ class Planner:
             return Proposal(status="ambiguous")
         return Proposal(status="proposed", operation=intent)
 
-    def answer(self, text, history, *, audit):
+    def answer(self, text, history, *, audit, review=False):
         """Return text or a failure code. Share all limits with typed proposals."""
         if not self._lock.acquire(blocking=False):
             return None, "unavailable"
@@ -91,9 +91,13 @@ class Planner:
                 return None, "private"
             data, error = self._exchange(body, advice.LIMIT, audit)
             if error:
+                if review and error == "invalid_response":
+                    return None, "review_envelope"
                 return None, error
             try:
                 return advice.read(data), None
+            except advice.Withheld as exc:
+                return None, exc.args[0] if review else "invalid_response"
             except (ValueError, KeyError, TypeError, RecursionError):
                 return None, "invalid_response"
         finally:

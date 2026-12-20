@@ -76,6 +76,26 @@ class CommandGuard:
 
         return controller.run_action(None, prepare=prepare)
 
+    def review_function(self, text, *, audit):
+        """A single advice-only request sharing the active planner limits."""
+        answer, error = self._planner.answer(text, [], audit=audit, review=True)
+        if not error:
+            return Outcome("SUCCESS", stdout=answer)
+        reasons = {
+            "review_length": "Output limit reached. Partial response withheld.",
+            "review_filtered": "Provider filtered the response.",
+            "review_refused": "Provider declined the review.",
+            "review_oversize": "Reply exceeded the local display limit.",
+            "review_empty": "Provider returned an empty answer.",
+            "review_privacy": "Local privacy check withheld the answer.",
+            "review_envelope": "Invalid provider response or usage data. Check billing before retrying.",
+            "invalid_response": "Unsupported answer format. No content displayed."
+        }
+        if error in reasons:
+            return Outcome("INCONCLUSIVE", reason=reasons[error])
+        status, reason = _STOPS[error]
+        return Outcome(status, reason=reason)
+
     def explain(self, text, history, *, audit):
         """Advice has no action, permit or confirmation path."""
         answer, error = self._planner.answer(text, history, audit=audit)

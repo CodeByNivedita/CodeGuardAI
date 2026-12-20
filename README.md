@@ -1,9 +1,10 @@
 # CodeGuard AI
 
-A human-supervised Python developer agent for Windows. Ask questions about
-a repository in English, Hindi or Hinglish. On supported Python fixtures,
-diagnose a failure, review a proposed change and inspect the evidence after
-a repair.
+A human-supervised developer agent for Windows. Connect a public GitHub
+repository for automatic multi-language static analysis, inspect evidence
+and review approval-gated candidate fixes. For eligible Python projects,
+TestGuard and ProofGuard support independently authorized runtime repairs.
+Ask questions in English, Hindi or Hinglish.
 
 **Local MVP · Live publication blocked**
 The offline demo exercises real local routing, file operations and receipt
@@ -91,7 +92,7 @@ application and rollback retain their own checks. PushGuard previews and
 rehearsals cannot publish. A matching receipt describes a historical check
 against the observed workspace. It grants no release authority.
 
-## Optional dashboard
+## GitHub repository agent dashboard
 
 For first-time setup only, review and install dashboard dependencies.
 
@@ -108,7 +109,14 @@ Start the built dashboard from the repository root.
 ```
 
 Open the private loopback link printed by the server. Keep the URL and
-session IDs private. Select **Agent workspace** to inspect recorded events
+session IDs private. In **Agent Workspace**, enter a public repository URL
+and select **Connect & scan**. Download, source parsing, and findings are
+automatic. Inspect severity, file/line, source evidence and a suggested diff.
+Approved deterministic fixes create a separate candidate; static rechecks
+and SHA-256 receipt are recorded. This is not a project runtime test.
+See [the GitHub agent guide](docs/GITHUB_AGENT.md) for supported languages,
+limits, candidate history and the existing runtime repair workflow.
+Select **Agent activity & evidence** to inspect recorded events
 or load an offline benchmark report. Demo fixtures are deleted on exit,
 so their sessions do not appear in your project history. Stop with Ctrl+C.
 

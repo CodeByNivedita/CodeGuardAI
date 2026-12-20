@@ -99,6 +99,8 @@ def snapshot(controller, cloud):
 def create_app(controller, key, guard=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     busy = threading.Lock()
+    from dashboard.import_agent import attach
+    register = attach(app, key, HOST, ORIGIN, busy, guard)
     conversations = {}
     try:
         scan_root = canonicalize_root(controller.root)
@@ -315,18 +317,24 @@ def create_app(controller, key, guard=None):
             busy.release()
 
     @app.post("/api/github-import")
-    async def github_import(url: str, branch: str, commit: str, request: Request):
-        from dashboard.github_import import import_snapshot
-        if len(url)>256 or len(branch)>256 or not re.fullmatch(r"[a-f0-9]{40}", commit):
+    async def github_import(url: str, branch: str, commit: str, request: Request, sample_only: bool = False, python_only: bool = False, folder: str = "", multi_only: bool = False):
+        from dashboard.github_import import import_snapshot, sample, failure
+        if len(folder)>120 or len(url)>256 or len(branch)>256 or not re.fullmatch(r"[a-f0-9]{40}", commit):
             return Response(status_code=400)
         if request.headers.get("content-length", "0") != "0":
             return Response(status_code=400)
         if not busy.acquire(blocking=False):
             return Response(status_code=409)
         try:
-            return await asyncio.to_thread(import_snapshot, url, branch, commit)
-        except Exception:
-            return Response(status_code=400)
+            if python_only or multi_only:
+                from dashboard.python_view import import_python
+                return await asyncio.to_thread(import_python, url, branch, commit, folder, register, multi=multi_only)
+            if sample_only:
+                return await asyncio.to_thread(sample, url, branch, commit, folder)
+            return await asyncio.to_thread(import_snapshot, url, branch, commit, register)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error":failure(exc)}, status_code=400)
         finally:
             busy.release()
 
