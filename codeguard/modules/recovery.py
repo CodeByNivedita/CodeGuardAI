@@ -75,7 +75,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         from codeguard.verification import evidence
         rules = evidence.policy()
         log('RECOVERY')
-        from codeguard.modules import general_repair as gr
+        from codeguard.modules import general_repair as gr, repair_context as rc
         automatic = file is None
         general = automatic and goal == gr.GOAL
         validate = signature
@@ -217,7 +217,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                                        implementation=(snippet if general else source).splitlines()[-1].strip(),
                                        summary='Returned value failed the expected equality twice.')
             if general:
-                report['diagnosis'].update(module=file, return_line=return_line,
+                context = rc.context(scope, target, gr.functions(source)[function])
+                report['diagnosis'].update(**context, module=file, return_line=return_line,
                                            localization='Direct import and assertion frame, cause unconfirmed')
             progress(json.dumps(report['diagnosis']))
             current()
@@ -229,13 +230,19 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         if nested:
             packet.update(arguments=scope['inputs'][target], wanted=scope['expected_values'][target])
         if general:
-            packet.update(source=snippet, selection='direct-function-v1')
-        if not approve('OpenAI: up to two paid proposals. Retry includes prior return expression '
+            packet.update(source=snippet, selection='direct-function-v1', evidence=context)
+        if not general and not approve('OpenAI: up to two paid proposals. Retry includes prior return expression '
                        'and unchanged failure. No test files sent.\n' + json.dumps(packet, ensure_ascii=False)):
             return end('CANCELLED', 'Cloud declined.')
-        log('FIX_CONSENT')
+        if not general:
+            log('FIX_CONSENT')
         for attempt in (1, 2):
             current()
+            if general:
+                if not approve(rc.review(packet)):
+                    return end('CANCELLED', 'Paid proposal declined.')
+                log('FIX_CONSENT')
+                current()
             progress(f'Requesting proposal {attempt}...')
             current()
             candidate, error = planner.recover(packet, language, audit=(store, sid), consent=True)
@@ -294,6 +301,10 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                                     'PROPOSAL', facts, '\n' + preview['hypothesis'] + '\n' + diff)
             if (result['status'] != 'REPRODUCED' or result['results'] != expected or result['exit'] != 1):
                 return end('INCONCLUSIVE', 'Candidate rejected. See protected results.')
+            if general and attempt == 2:
+                break
+            if general:
+                packet['feedback'] = rc.retry_feedback(result, len(checks))
             log('RECOVERY_RETRYABLE')
             packet['failed_return'] = candidate.code.splitlines()[return_line-1 if general else -1]
         return end('FAILED', 'Both proposals reproduced the failure.')

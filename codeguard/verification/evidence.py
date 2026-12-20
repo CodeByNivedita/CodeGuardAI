@@ -26,7 +26,7 @@ def fingerprint(value):
 def policy():
     # Bind the installed repair rules and Docker adapter, never project modules.
     package = Path(__file__).resolve().parents[1]
-    names = ('modules/windows_rename', 'modules/linked_rules', 'modules/advanced', 'modules/general_repair', 'modules/unified_agent', 'modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
+    names = ('modules/repair_context', 'modules/windows_rename', 'modules/linked_rules', 'modules/advanced', 'modules/general_repair', 'modules/unified_agent', 'modules/impact', 'modules/retry', 'modules/coordinated', 'modules/pair_patch', 'llm/repair', 'modules/recovery', 'modules/discovery', 'modules/safe_patch',
              'modules/repository_repair', 'llm/planner', 'modules/terminal_repair',
              'modules/testguard', 'execution/testguard', 'execution/sandbox',
              'execution/sandbox_snapshot', 'verification/evidence')
@@ -39,7 +39,7 @@ def receipt(store, sid):
     return sp.location(store).with_name('proof-' + sid + '.json')
 
 
-def audit(store, sid, kind, attempts, pair=False, *, rule_mode=False):
+def audit(store, sid, kind, attempts, pair=False, *, rule_mode=False, general=False):
     session = store.get_session(sid)
     require(session.status == STATES[kind])
     rows = store.list_events(sid, limit=200)
@@ -47,11 +47,18 @@ def audit(store, sid, kind, attempts, pair=False, *, rule_mode=False):
     require(2 <= len(rows) < 200 and events[0] == 'START' and events[-1] == 'END')
     sequence = ['RECOVERY', 'TESTGUARD_APPROVED', 'TESTGUARD_COMPLETE',
                 'RECOVERY_REPRODUCED', 'FIX_CONSENT']
+    if general:
+        require(not pair and not rule_mode and attempts in (1, 2))
+        require(events.count('USAGE') == events.count('FIX_CONSENT') == attempts
+                and events.count('RECOVERY_RETRYABLE') == attempts-1)
+        sequence.append('USAGE')
     if attempts == 2:
         sequence += ['RECOVERY_APPROVED']
         if pair:
             sequence += ['PAIR_CONFIRM_APPROVED']
         sequence += ['RECOVERY_RETRYABLE']
+        if general:
+            sequence += ['FIX_CONSENT', 'USAGE']
         if pair:
             sequence += ['FIX_CONSENT']
     if rule_mode:
@@ -130,7 +137,7 @@ def build(plan, data, report, identity, rules):
         scope = report['discovery']
         require(scope['owners'][checks[0]] == report['file'] == scope['file']
                 and set(scope['checks']) == set(checks) and scope['assertions'][checks[0]] == line)
-    return dict(format=FORMAT, nested=nested, base=base, candidate=candidate, before=before, after=after,
+    return dict(format=FORMAT, general=general, nested=nested, base=base, candidate=candidate, before=before, after=after,
                 patch=fingerprint([report['file'], before, after]), root=fingerprint(identity),
                 tests=fingerprint([row for i, row in enumerate(old) if i != index]),
                 config=fingerprint([checks, line]), checks=len(checks), assertion_line=line,
@@ -206,7 +213,7 @@ def persist(store, sid, kind, evidence, report):
     from codeguard.modules.linked_rules import MODE
     record = dict(evidence, sid=sid, project=store.project_key, kind=kind,
                   audit=audit(store, sid, kind, evidence['attempts'], 'pair' in evidence,
-                              rule_mode=evidence.get('mode') == MODE))
+                              general=evidence.get('general', False), rule_mode=evidence.get('mode') == MODE))
     if kind != 'PROPOSAL':
         require(report['patch']['before'] == record['before']
                 and report['patch']['after'] == record['after'])
@@ -239,7 +246,7 @@ def verify(controller, sid):
                 and record['project'] == store.project_key and controller.root == store.project)
         from codeguard.modules.linked_rules import MODE
         require(record['audit'] == audit(store, sid, kind, record['attempts'], 'pair' in record,
-                                          rule_mode=record.get('mode') == MODE))
+                                          general=record.get('general', False), rule_mode=record.get('mode') == MODE))
     except Exception:
         return Outcome('INCONCLUSIVE', reason='Proof missing, invalid or audit unavailable.')
     try:
