@@ -576,6 +576,7 @@ function App() {
               cloud={data.cloud}
               busy={busy || !!err}
               onOpenRepositories={() => go(8)}
+              onImported={setImported}
             />
           ) : page === 8 ? (
             <Repositories

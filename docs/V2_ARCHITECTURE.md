@@ -96,6 +96,25 @@ Same recall, 56% fewer sources sent to the model, and noise down from 64% to
 18%. `tests/test_retrieval_benchmark.py` fails the build if V2 ever regresses
 below V1.
 
+## Connecting a repository
+
+Any **public** GitHub repository is accepted, whoever owns it. There is no
+allow-list and no notion of "your" repositories: `dashboard/github_preview.py`
+matches `https://github.com/{owner}/{repo}`, rejects anything non-public, pins
+the commit and verifies the downloaded bytes against it.
+
+Connecting is available inline from the repository selector on every workflow
+page (`dashboard/src/ConnectRepo.tsx`), not only from the Repositories tab, so
+choosing a repository never looks like a forced choice between the local
+workspace and nothing. `dashboard/src/connect.ts` holds the single connect
+flow — resolve, pin, import the full archive, and fall back to a verified
+source-only snapshot when the archive cannot be expanded — shared by the inline
+connector and the full repository browser.
+
+Links copied from anywhere in a repository are normalised to its root, so a
+`tree/`, `blob/`, `issues/` or `.git` URL, or an `ssh` remote, all work.
+Look-alike hosts such as `github.com.evil.test` are rejected.
+
 ## Evidence binding
 
 A candidate is identified by its commit, the exact bytes of its diff, and the
@@ -154,7 +173,8 @@ explicit approval.
 ## Running it
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q          # 2090 tests
+.\.venv\Scripts\python.exe -m pytest -q          # 2115 tests
+node --experimental-strip-types dashboard\connect.test.mjs
 .\.venv\Scripts\python.exe -B -m benchmarks.retrieval
 cd dashboard; npm run build; cd ..
 .\.venv\Scripts\python.exe -B -m dashboard.server

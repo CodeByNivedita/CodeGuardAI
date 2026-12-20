@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleCheck, CircleSlash, Clock, TriangleAlert } from "lucide-react";
 import type { Imported } from "./RepoAgent";
+import ConnectRepo from "./ConnectRepo";
 import {
   isProven,
   nextAction,
@@ -206,6 +207,7 @@ export default function Workflow({
   cloud,
   busy,
   onOpenRepositories,
+  onImported,
 }: {
   task: TaskId;
   project: string;
@@ -213,6 +215,7 @@ export default function Workflow({
   cloud: boolean;
   busy: boolean;
   onOpenRepositories?: () => void;
+  onImported?: (repo: Imported | null) => void;
 }) {
   const meta = TASKS[task];
   const [prompt, setPrompt] = useState("");
@@ -225,6 +228,7 @@ export default function Workflow({
   const [stop, setStop] = useState<RunResult["stop"]>(null);
   const [timeline, setTimeline] = useState<Timeline | undefined>();
   const [result, setResult] = useState<RunResult | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [review, setReview] = useState<{ ticket: string; review: string } | null>(null);
   const [answer, setAnswer] = useState("");
   const socket = useRef<WebSocket | null>(null);
@@ -352,9 +356,14 @@ export default function Workflow({
         <label>
           Repository
           <select
-            value={remote ? "github" : "local"}
+            value={connecting ? "connect" : remote ? "github" : "local"}
             disabled={running}
             onChange={(event) => {
+              if (event.target.value === "connect") {
+                setConnecting(true);
+                return;
+              }
+              setConnecting(false);
               setTarget(event.target.value);
               setIssue("");
               setResult(null);
@@ -366,16 +375,42 @@ export default function Workflow({
                 {imported.repository} · {imported.commit.slice(0, 12)}
               </option>
             )}
+            {onImported && (
+              <option value="connect">+ Connect a GitHub repository…</option>
+            )}
           </select>
         </label>
-        {!imported && onOpenRepositories && (
-          <p className="wf-note">
-            No repository connected.{" "}
-            <button className="wf-link" onClick={onOpenRepositories}>
-              Connect one in Repositories
-            </button>{" "}
-            to work against a pinned commit.
-          </p>
+        {connecting && onImported ? (
+          <ConnectRepo
+            disabled={running}
+            onCancel={() => setConnecting(false)}
+            onImported={(repo) => {
+              onImported(repo);
+              if (repo) {
+                setConnecting(false);
+                setTarget("github");
+                setResult(null);
+              }
+            }}
+          />
+        ) : (
+          !imported && (
+            <p className="wf-note">
+              Working against the local workspace. To work on a pinned commit,
+              choose <b>+ Connect a GitHub repository</b> above — any public
+              repository, not only your own
+              {onOpenRepositories ? (
+                <>
+                  {" "}
+                  — or manage sessions in{" "}
+                  <button className="wf-link" onClick={onOpenRepositories}>
+                    Repositories
+                  </button>
+                </>
+              ) : null}
+              .
+            </p>
+          )
         )}
         {remote && task === "fix" && (
           <label>
