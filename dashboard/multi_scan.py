@@ -162,11 +162,17 @@ def tree_find(path,raw):
     def add(n,rule,title,detail,**kw):
         if len(out)<MAX_FINDINGS: out.append(finding(path,raw,n.start_point.row+1,rule,title,detail,**kw))
     if root.has_error:
+        # Tree-sitter nests ERROR and MISSING nodes, so one malformed line
+        # yields several nodes starting on the same row. Report each line once.
+        reported=set()
         for n in walk(root):
-            if n.is_error or n.is_missing:
-                add(n,'PARSE001','Parser could not interpret source','Grammar reports malformed or unsupported syntax. Confirm with the project compiler or dialect.',
-                    status='unresolved',severity='medium',reproduction='Run the matching project parser/compiler in an approved environment.')
-                if len(out)>=8: break
+            if not (n.is_error or n.is_missing): continue
+            row=n.start_point.row
+            if row in reported: continue
+            reported.add(row)
+            add(n,'PARSE001','Parser could not interpret source','Grammar reports malformed or unsupported syntax. Confirm with the project compiler or dialect.',
+                status='unresolved',severity='medium',reproduction='Run the matching project parser/compiler in an approved environment.')
+            if len(out)>=8: break
         if not out:
             add(root,'PARSE001','Parser reported an error','The grammar could not parse this file completely. Confirm with the matching compiler or dialect.',status='unresolved')
         return False,out

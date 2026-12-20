@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
+from types import MappingProxyType
 from time import monotonic
 
 from fastapi import WebSocket
@@ -178,6 +179,9 @@ class Workspace:
     def __init__(self, data, archive, expected, sources=None):
         self.repo, self.commit = data['repository'], data['commit']
         self.archive = archive
+        # These bytes are the commit-pinned, Git-object-verified download, not a
+        # later read of the mutable projection directory. Never execute them.
+        self.verified_sources = MappingProxyType(dict(sources if sources is not None else expected)) if archive is None else None
         self.created = monotonic()
         self.root = Path(data['path'])
         self.ident = tg.identity(self.root)
@@ -371,15 +375,60 @@ class Workspace:
         return result
 
 
-def attach(app, key, host, origin, busy, guard):
+def _record_session(controller, item, handle, guard):
+    """Persist a durable record of this repository session.
+
+    Only metadata: identity, branch, pinned commit, snapshot digest and counts.
+    Repository bytes stay in this process, so reconnecting always refetches and
+    reverifies the pinned commit rather than trusting a cached copy on disk.
+    Failure here never blocks the import.
+    """
+    if controller is None:
+        return
+    try:
+        from codeguard.intelligence import source_digest
+        from codeguard.memory import MemoryStore, project_id
+        from dashboard import multi_scan
+
+        archive = getattr(item, 'archive', None)
+        files = (multi_scan.archive_sources(archive) if archive is not None
+                 else dict(getattr(item, 'verified_sources', {}) or {}))
+        store = MemoryStore(Path(controller.root),
+                            directory=getattr(controller.store, 'directory', None)
+                            ).migrate()
+        pid = project_id('github', item.repo)
+        store.ensure_project(pid, 'github', item.repo)
+        store.save_session(
+            session_key=handle, pid=pid, branch=getattr(item, 'branch', '') or '',
+            commit_sha=item.commit,
+            scope='archive' if archive is not None else 'source-only',
+            snapshot_sha256=source_digest(files), file_count=len(files),
+            byte_count=sum(len(v) for v in files.values() if v),
+            runtime='archive' if archive is not None else 'source-only')
+        from codeguard.intelligence import index_sources
+        store.index_commit(pid=pid, commit_sha=item.commit,
+                           files=index_sources(files)[0])
+    except Exception:
+        return
+
+
+def attach(app, key, host, origin, busy, guard, controller=None):
     registry = {}
+    if controller is not None:
+        from dashboard.task_agent import attach_tasks
+        attach_tasks(app, key, host, origin, busy, guard, controller, registry)
 
     def register(data, archive, expected, sources=None):
         handle = secrets.token_urlsafe(32)
         item = Workspace(data, archive, expected, sources)
-        if len(registry) >= 4:
+        # Keep more sessions live than V1's four: switching between
+        # repositories is normal in V2, and the durable record in memory keeps
+        # the rest listable after one is evicted.
+        if len(registry) >= 8:
             registry.pop(next(iter(registry)))
+        item.handle = handle
         registry[handle] = item
+        _record_session(controller, item, handle, guard)
         return dict(data, workspace=handle, report=item.report, cloud=guard is not None)
 
     @app.websocket('/import-agent')
@@ -435,4 +484,4 @@ def attach(app, key, host, origin, busy, guard):
                 await ws.close()
             except Exception:
                 pass
-    return register
+    return register, registry

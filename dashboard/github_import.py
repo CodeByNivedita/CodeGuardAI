@@ -66,6 +66,9 @@ def import_snapshot(url, branch, commit, register=None):
 def failure(exc):
     """Never return provider bodies, file paths or exception messages."""
     from urllib.error import HTTPError, URLError
+    from dashboard.github_preview import GitHubRateLimit
+    if isinstance(exc, GitHubRateLimit):
+        return "GitHub API rate limit reached. Wait for reset or restart with an optional GitHub read-only token."
     if isinstance(exc, HTTPError):
         return f'GitHub HTTP {exc.code}. Check access, branch and API quota.'
     if isinstance(exc, TimeoutError):
@@ -76,7 +79,7 @@ def failure(exc):
         return 'Invalid or incomplete ZIP response.'
     if isinstance(exc, OSError):
         return 'Local file or network error. OS code ' + str(getattr(exc,'winerror',None) or exc.errno)
-    known = {'Too many entries':'Archive exceeds 3,000 entries.',
+    known = {'Invalid GitHub URL':'Invalid public GitHub URL.', 'Public repositories only':'Only public repositories are supported.', 'Invalid GitHub token format':'GitHub token format invalid. Restart and enter a valid token.', 'Too many entries':'Archive exceeds 3,000 entries.',
              'No verified downloads':'No files verified. Check raw.githubusercontent.com access or select a smaller folder.',
              'Download too large':'ZIP exceeds 20 MB. Choose Analyze Python sources below.',
              'Snapshot too large':'Expanded archive exceeds 20 MB.',
