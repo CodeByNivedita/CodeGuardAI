@@ -195,7 +195,11 @@ def original(path, record):
     check(source.stat().st_size <= 2048)
     data = source.read_bytes()
     check(digest(data) == record['before'][-1])
-    validator(record['file'])(data.decode('ascii').replace('\r\n', '\n'))
+    if record.get('format') == 'direct-function-v1':
+        from codeguard.modules.general_repair import functions
+        functions(data.decode('ascii').replace('\r\n', '\n'))
+    else:
+        validator(record['file'])(data.decode('ascii').replace('\r\n', '\n'))
     return data
 
 
@@ -348,25 +352,34 @@ def _publish(root, store, sid, binding, plan, data, snapshot, result, current,
     index = paths.index(file)
     old = base64.b64decode(files[index][1], validate=True)
     new = base64.b64decode(updated[index][1], validate=True)
-    if parents:
-        from codeguard.modules.discovery import inspect_fixture
-        scope, _ = inspect_fixture(root, tuple(identity), report['discovery']['request'])
+    from codeguard.modules import general_repair as gr
+    general = report.get('discovery', {}).get('request') == gr.GOAL
+    if parents or general:
+        if general:
+            raw, _ = gr.inventory(root, tuple(identity))
+            scope = gr.select(raw, checks[0])
+            gr.validate_change(old, new, scope['function'])
+        else:
+            from codeguard.modules.discovery import inspect_fixture
+            scope, _ = inspect_fixture(root, tuple(identity), report['discovery']['request'])
         check(scope == report['discovery'] and scope['file'] == scope['owners'][checks[0]] == file
               and scope['files'] == paths and set(checks) == set(scope['checks'])
               and scope['assertions'][checks[0]] == line)
         check([row[0] for row in updated] == list(paths))
     files[index][1] = updated[index][1]
     check(files == updated and nodes == checks and line == number and digest(old) == before[-1]
-          and len(checks) >= 2 and (parents or set(paths) == {file, *(c.split('::')[0] for c in checks)})
+          and len(checks) >= 2 and (general or parents or set(paths) == {file, *(c.split('::')[0] for c in checks)})
           and snapshot == digest(json.dumps([updated, []], separators=(',', ':')).encode())
-          and validate(old.decode().replace('\r\n', '\n'))[0]
-          == validate(new.decode().replace('\r\n', '\n'))[0]
+          and (general or validate(old.decode().replace('\r\n', '\n'))[0]
+          == validate(new.decode().replace('\r\n', '\n'))[0])
           and result['status'] == 'PASSED' and result['exit'] == 0
           and result['results'] == ['PASS'] * len(checks) and 'cleanup_unknown' not in result)
     path = location(store)
     record = dict(sid=sid, file=file, parents=parents, root=identity, before=before,
                   baseline=manifest['snapshot'], candidate=snapshot,
                   binding=digest(json.dumps(manifest, sort_keys=True).encode()))
+    if general:
+        record['format'] = 'direct-function-v1'
     dest = backup(path, record)
     report['patch'] = dict(before=digest(old), after=digest(new), backup=dest.name)
     prompt = {'English': 'Apply this verified change?', 'Hindi': 'यह बदलाव लागू करें?',
@@ -399,7 +412,7 @@ def _publish(root, store, sid, binding, plan, data, snapshot, result, current,
     log('PATCH_APPLIED')
 
     def verify():
-        if parents:
+        if parents or general:
             from codeguard.modules.repository_repair import check_layout
             check_layout(root, tuple(identity))
         validate_parent(root, record)

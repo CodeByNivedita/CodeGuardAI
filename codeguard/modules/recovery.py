@@ -75,7 +75,9 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         from codeguard.verification import evidence
         rules = evidence.policy()
         log('RECOVERY')
+        from codeguard.modules import general_repair as gr
         automatic = file is None
+        general = automatic and goal == gr.GOAL
         validate = signature
         nested = False
         if automatic:
@@ -86,7 +88,10 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             root = tg.canonicalize_root(controller.root)
             identity = tg.identity(root)
             progress('Scanning reviewed fixture without importing it...')
-            inventory = inspect_fixture(root, identity, goal)
+            def inspect_scope():
+                return gr.inventory(root, identity) if general else inspect_fixture(root, identity, goal)
+
+            inventory = inspect_scope()
             scope, request = inventory
             nested = 'owners' in scope
             from codeguard.modules.repository_repair import TOPICS
@@ -99,7 +104,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             def unchanged():
                 if monotonic() >= deadline:
                     raise TimeoutError
-                if inspect_fixture(root, identity, goal) != inventory:
+                if inspect_scope() != inventory:
                     raise FileExistsError
 
             log('TESTGUARD')
@@ -124,8 +129,11 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
                 return end('INTERRUPTED' if found['status'] == 'INTERRUPTED' else 'INCONCLUSIVE',
                            'No unique assertion with passing controls. See observation.')
             log('TESTGUARD_COMPLETE')
-            file = scope['file']
             target = scope['checks'][rows.index('ASSERT')]
+            if general:
+                scope = gr.select(scope, target)
+                report['discovery'] = scope
+            file = scope['file']
             if nested and scope['owners'][target] != file:
                 return end('DENIED', 'Failure outside requested module. No repair attempted.')
             line = scope['assertions'][target]
@@ -154,7 +162,12 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         index = paths.index(file)
         original = base64.b64decode(files[index][1], validate=True).decode('ascii')
         source = original.replace('\r\n', '\n')
-        header, initial = validate(source)
+        if general:
+            function = scope['function']
+            snippet, return_line = gr.region(source, function)
+            initial = ast.dump(gr.functions(source)[function].body[-1].value)
+        else:
+            header, initial = validate(source)
         seen = {initial}
         report.update(manifest, file=file)
 
@@ -201,8 +214,11 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             report['diagnosis'] = dict(failure='AssertionError', target=target, line=line,
                                        protected=protected, function=scope['function'],
                                        expected=scope['expected_values'][target],
-                                       implementation=source.splitlines()[-1].strip(),
+                                       implementation=(snippet if general else source).splitlines()[-1].strip(),
                                        summary='Returned value failed the expected equality twice.')
+            if general:
+                report['diagnosis'].update(module=file, return_line=return_line,
+                                           localization='Direct import and assertion frame, cause unconfirmed')
             progress(json.dumps(report['diagnosis']))
             current()
             if planner is None:
@@ -212,6 +228,8 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
         packet = dict(source=source, expected=goal, assertion_line=line, failure='AssertionError')
         if nested:
             packet.update(arguments=scope['inputs'][target], wanted=scope['expected_values'][target])
+        if general:
+            packet.update(source=snippet, selection='direct-function-v1')
         if not approve('OpenAI: up to two paid proposals. Retry includes prior return expression '
                        'and unchanged failure. No test files sent.\n' + json.dumps(packet, ensure_ascii=False)):
             return end('CANCELLED', 'Cloud declined.')
@@ -225,8 +243,14 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             if error:
                 return end('BUDGET_EXHAUSTED' if error == 'budget_exhausted' else 'INCONCLUSIVE',
                            'Provider stopped.')
-            new_header, expr = validate(candidate.code)
-            if new_header != header or expr in seen or not safe(candidate.cause):
+            if general:
+                proposed, expr = gr.edit(source, function, candidate.code)
+                candidate = candidate.model_copy(update={'code': proposed})
+            else:
+                new_header, expr = validate(candidate.code)
+                if new_header != header:
+                    return end('DENIED', 'Repeated or unsupported edit.')
+            if expr in seen or not safe(candidate.cause):
                 return end('DENIED', 'Repeated or unsupported edit.')
             seen.add(expr)
             code = candidate.code
@@ -271,7 +295,7 @@ def recover(controller, planner, file, target, line, protect, goal, language, *,
             if (result['status'] != 'REPRODUCED' or result['results'] != expected or result['exit'] != 1):
                 return end('INCONCLUSIVE', 'Candidate rejected. See protected results.')
             log('RECOVERY_RETRYABLE')
-            packet['failed_return'] = candidate.code.splitlines()[-1]
+            packet['failed_return'] = candidate.code.splitlines()[return_line-1 if general else -1]
         return end('FAILED', 'Both proposals reproduced the failure.')
     except (Exception, KeyboardInterrupt) as exc:
         state = {KeyboardInterrupt: 'INTERRUPTED', FileExistsError: 'CONFLICT',

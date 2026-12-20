@@ -82,6 +82,17 @@ def advice(root, expected, phrase):
 
 def route(text, execute, root, expected, controller, guard, confirm, progress):
     phrase = re.sub(r"[.।]$", "", " ".join(text.lower().split()))
+    from codeguard.modules.general_repair import GOAL, REQUESTS
+    if phrase in REQUESTS:
+        lang, stage = REQUESTS[phrase]
+        if not execute:
+            return Outcome("SUCCESS", reason="No tests run. Use do diagnose failing tests.")
+        if stage != "diagnose" and guard is None:
+            return Outcome("DENIED", reason="A proposed change requires separate cloud consent.")
+        if identity(root) != expected:
+            return Outcome("CONFLICT", reason="Project changed.")
+        return discover(controller, GOAL, lang, confirm=confirm, progress=progress,
+                        planner=None if stage == "diagnose" else guard, apply=stage == "apply")
     impacts = {'show repository impact': 'Repository impact',
                'repo ka impact dikhao': 'In files par asar ho sakta hai',
                'प्रभाव दिखाओ': 'इन फ़ाइलों पर असर पड़ सकता है'}
