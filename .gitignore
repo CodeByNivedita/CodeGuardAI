@@ -30,3 +30,6 @@ venv/
 
 # VS Code
 .vscode/
+# Dashboard dependencies and local build output
+node_modules/
+dashboard/dist/

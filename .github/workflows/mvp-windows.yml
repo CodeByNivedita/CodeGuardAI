@@ -1,0 +1,36 @@
+name: Windows MVP checks
+on:
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CODEGUARD_DOCKER_TEST: "0"
+      CODEGUARD_VERIFY_SCANNER: "0"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.14"
+      - name: Prepare disposable CI tooling and dependency wheels
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: "setuptools>=77" wheel "pytest>=8" "typer>=0.12" "rich>=13.7" "pydantic>=2"
+          if ($LASTEXITCODE -ne 0) { throw "Tooling unavailable" }
+          python -m pip download --only-binary=:all: --dest "$env:RUNNER_TEMP/wheels" "typer>=0.12" "rich>=13.7" "pydantic>=2"
+      - name: Check wheel and installed CLI outside checkout
+        run: python -I scripts/mvp_package.py --smoke "$env:RUNNER_TEMP/wheels"
+      - name: Run focused offline tests
+        run: python -B -m pytest -q --tb=no tests/test_mvp_package.py tests/test_environment_report.py tests/test_benchmark_suite.py tests/test_benchmark_report.py
+      - name: Run offline benchmark
+        run: python -B -m benchmarks

@@ -79,7 +79,8 @@ class Orchestrator:
         sessions = self.store.list_sessions(status=status, limit=limit, offset=offset)
         return [(s, self.store.list_events(s.session_id)) for s in sessions]
 
-    def run_action(self, argv):
+    def run_action(self, argv, *, prepare=None):
+        """Optional trusted planning callback runs inside the required audit session."""
         try:
             self.store.migrate()
             sid = self.store.start_session()
@@ -92,7 +93,21 @@ class Orchestrator:
             return Outcome("INCONCLUSIVE", reason="Cannot initialize required audit.")
 
         try:
-            result = self._run(sid, argv)
+            if prepare is None:
+                result = self._run(sid, argv)
+            else:
+                if argv is not None:
+                    raise ValueError("Conflicting action sources")
+                plan = prepare(self.store, sid)
+                if isinstance(plan, Outcome):
+                    if plan.session_id != sid or plan.status not in {
+                        "INVALID_INPUT", "DENIED", "APPROVAL_DECLINED",
+                        "BUDGET_EXHAUSTED", "INCONCLUSIVE", "TIMEOUT",
+                    }:
+                        raise ValueError("Invalid planning stop")
+                    result = plan
+                else:
+                    result = self._run(sid, plan)
         except KeyboardInterrupt:
             result = Outcome("INTERRUPTED", sid, "Interrupted. Check history before retrying.")
         except (RegistryError, PermitError):

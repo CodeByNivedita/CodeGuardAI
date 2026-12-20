@@ -17,7 +17,14 @@ class Usage(StrictModel):
 
 class AuditEvent(StrictModel):
     session_id: str = Field(pattern=SID)
-    kind: Literal["CHECKPOINT", "USAGE"]
+    kind: Literal["CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
+                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
+                  "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
+                  "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
+                  "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE", "PAIR_CONFIRM_APPROVED",
+                  "PATCH_APPROVED", "PATCH_BACKUP", "PATCH_APPLIED", "PATCH_PASSED",
+                  "PATCH_FAILED", "PATCH_RESTORE_APPROVED", "PATCH_RESTORED", "PATCH_RESUME",
+                  "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     usage: Usage | None = None
 
 
@@ -34,7 +41,14 @@ class HistoryEntry(StrictModel):
     session_id: str = Field(pattern=SID)
     sequence: int = Field(gt=0)
     timestamp: int = Field(ge=0)
-    kind: Literal["START", "POLICY", "RESULT", "END", "CHECKPOINT", "USAGE"]
+    kind: Literal["START", "POLICY", "RESULT", "END", "CHECKPOINT", "USAGE", "SANDBOX", "SANDBOX_APPROVED",
+                  "SANDBOX_TIMEOUT", "SANDBOX_VALID", "SANDBOX_INVALID", "SANDBOX_CLEANUP_UNKNOWN",
+                  "TESTGUARD", "TESTGUARD_APPROVED", "TESTGUARD_COMPLETE", "TESTGUARD_INCOMPLETE",
+                  "RECOVERY", "RECOVERY_REPRODUCED", "RECOVERY_APPROVED",
+                  "RECOVERY_VERIFIED", "RECOVERY_RETRYABLE", "PAIR_CONFIRM_APPROVED",
+                  "PATCH_APPROVED", "PATCH_BACKUP", "PATCH_APPLIED", "PATCH_PASSED",
+                  "PATCH_FAILED", "PATCH_RESTORE_APPROVED", "PATCH_RESTORED", "PATCH_RESUME",
+                  "SAFEFIX", "AUTOFIX_APPROVED", "FIX_CONSENT", "FIX_ACCEPTED", "FIX_REJECTED"]
     action_key: str | None = Field(default=None, pattern=DIGEST)
     operation: Literal["git_status", "current_branch"] | None = None
     digest: str | None = Field(default=None, pattern=DIGEST)

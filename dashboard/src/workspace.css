@@ -1,0 +1,45 @@
+aside {overflow-y:auto}
+.aw {display:grid;gap:18px;min-width:0;font-variant-numeric:tabular-nums}
+.aw-grid {display:grid;grid-template-columns:minmax(270px, 2fr) minmax(0, 3fr);gap:18px}
+.aw-flex,.aw-list button span,.aw li {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.aw h2 {margin:0}
+.aw .aw-flex+p,.aw .aw-evidence p {font-size:13px;margin-top:10px}
+.aw-link {display:inline-flex;align-items:center;color:var(--mint);font-weight:600;gap:5px}
+.hero .aw-link {margin-top:12px;position:relative}
+.aw-action,.aw select {background:#1a2429;color:#e4f1ed;font-size:13px;border:1px solid #36474c;border-radius:8px;padding:7px 11px;cursor:pointer}
+.aw-action:hover,.aw-list button:hover {background:#213732}
+.aw-action:focus-within,.aw button:focus-visible,.aw select:focus-visible {outline:2px solid var(--mint);outline-offset:2px}
+.aw-list {max-height:460px;overflow:auto;margin:16px -4px 0;padding:4px}
+.aw-list button {width:100%;padding:13px 12px;text-align:left;border-radius:10px;border:1px solid transparent;margin-bottom:4px}
+.aw-list button[aria-pressed=true] {border-color:#33715e;background:#112b26}
+.aw-list button span:first-child {font-size:15px;font-weight:600}
+.aw-list button span+span {font-size:12px;color:#a3b6ba;margin-top:6px}
+.aw b {font-weight:600;letter-spacing:.045em;text-transform:uppercase;font-size:11px}
+.aw-ok,.aw-legend span:first-child {color:var(--mint)}
+.aw .aw-warn {color:#ffbf85}
+.aw ol {max-height:270px;overflow:auto;margin:16px 0;padding-left:6px}
+.aw li {position:relative;border-left:1px solid #34484b;padding:8px 8px 8px 19px}
+.aw li:before {content:"";position:absolute;left:-4px;top:15px;width:7px;height:7px;background:#94b6b5;border-radius:50%}
+.aw li:last-child:before {background:var(--mint)}
+.aw li span:first-letter {text-transform:uppercase}
+.aw time {font-size:12px}
+.aw-evidence {border-top:1px solid var(--edge);padding-top:16px}
+.aw-evidence strong {display:block;margin-top:12px}
+.aw-empty {border:1px dashed #405255;padding:18px;margin-top:18px;border-radius:10px}
+.aw-empty pre {font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mint);margin-top:10px}
+.aw-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px 0;gap:12px}
+.aw-metrics div {background:#192125;padding:14px;border-radius:10px;font-size:12px;color:#a6b8bf}
+.aw-metrics strong {display:block;font-size:clamp(17px,2vw,23px);color:#f0f6f7;margin-top:5px;overflow-wrap:anywhere}
+.aw-legend,.aw-chart span {font-size:12px;color:#b0bcc0}
+.aw-legend span {margin-right:8px;color:#9dbfff}
+.aw-chart {display:grid;grid-template-columns:106px minmax(0,1fr) minmax(155px,auto);align-items:center;gap:14px;margin:18px 0}
+.aw-chart span {text-align:right}
+.aw-chart>div>div {height:6px;background:var(--mint);border-radius:5px}
+.aw-chart>div>div+div {background:#9dbfff;margin-top:4px}
+@media(max-width:780px) {
+  .aw-grid {grid-template-columns:minmax(0,1fr)}
+  .aw-list {max-height:240px}
+  .aw-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .aw-chart {grid-template-columns:94px 1fr;gap:5px}
+  .aw-chart span {grid-column:2}
+}

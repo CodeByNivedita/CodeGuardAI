@@ -329,6 +329,11 @@ class HistoryStore:
         """Call only after the controller confirms this session's writer has stopped."""
         self.finish_session(sid, "INTERRUPTED")
 
+    def get_session(self, sid) -> Session:
+        """Read a single validated session scoped to this project."""
+        with self._transaction(read=True) as db:
+            return self._session(db, sid, active=False)
+
     def list_sessions(self, *, status=None, limit=50, offset=0) -> list[Session]:
         _page(limit, offset)
         _require(status is None or status in get_args(Session.model_fields["status"].annotation))
