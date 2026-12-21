@@ -449,6 +449,13 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
             if not confirm(_consent(automatic) + json.dumps(
                     payload, ensure_ascii=False, indent=2)):
                 refuse('AI request declined.', 'APPROVAL_DECLINED')
+            # One approval, one budget window. The guard is built once when
+            # the server starts, so its call/token/spend/time limits have to
+            # be refilled per approved task or only the first task of a run
+            # can send anything.
+            begin = getattr(guard, 'begin_task', None)
+            if begin is not None:
+                begin()
             store = controller.store
             try:
                 audit['sid'] = _open_audit(store)

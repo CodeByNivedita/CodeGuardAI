@@ -29,8 +29,14 @@ class CommandGuard:
     """Keep this instance for the logical session, including after a refusal."""
 
     def __init__(self, settings, *, send=None):
+        self._settings = settings
         self._planner = Planner(settings, send=provider.complete if send is None else send)
         self._deadline = monotonic() + settings.session_seconds
+
+    def begin_task(self):
+        """Refill this guard's per-task limits after the user approves a task."""
+        self._planner.begin_task()
+        self._deadline = monotonic() + self._settings.session_seconds
 
     def recover(self, packet, language, *, audit, consent):
         """Share the shell planner's call, time and spend limits."""

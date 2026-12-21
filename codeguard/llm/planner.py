@@ -41,6 +41,22 @@ class Planner:
         self._calls = self._tokens = self._cost = 0
         self._closed = False
 
+    def begin_task(self):
+        """Open a fresh budget window for one newly approved task.
+
+        Settings bound ONE approved task: its calls, tokens, spend and wall
+        clock. The dashboard builds a single Planner when the server starts
+        and reuses it for every task, so without this the ceilings are spent
+        once and never refilled - the second task of a server run, or any
+        task started more than session_seconds after launch, is refused as
+        budget_exhausted before a request is sent. Each task is separately
+        approved by the user, so each one gets its own window.
+        """
+        with self._lock:
+            self._end = monotonic() + self._settings.session_seconds
+            self._calls = self._tokens = self._cost = 0
+            self._closed = False
+
     def _price(self, inputs, outputs):
         cfg = self._settings
         return (inputs * cfg.input_rate + outputs * cfg.output_rate + 999999) // 1000000
