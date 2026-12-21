@@ -13,7 +13,7 @@ from codeguard.memory.vectors import embed
 
 MAX_CHUNK_LINES = 120
 MIN_CHUNK_LINES = 1
-MAX_CHUNKS_PER_FILE = 60
+MAX_CHUNKS_PER_FILE = 90
 
 
 def _chunk_id(path, start, end, digest):
@@ -107,7 +107,30 @@ def index_file(path, raw, *, language=None):
     return entry
 
 
-def index_sources(files, *, limit=600):
+# One parsed index per snapshot, so running several tasks against a large
+# repository does not re-parse it every time. Keyed by the snapshot digest, so
+# any change to any file produces a different key and a fresh index.
+_CACHE = {}
+_CACHE_MAX = 3
+
+
+def index_sources_cached(files, *, limit=4000):
+    """index_sources with a small per-process cache keyed by snapshot digest."""
+    try:
+        key = (source_digest(files), limit)
+    except (TypeError, AttributeError):
+        return index_sources(files, limit=limit)
+    hit = _CACHE.get(key)
+    if hit is not None:
+        return hit
+    result = index_sources(files, limit=limit)
+    _CACHE[key] = result
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.pop(next(iter(_CACHE)))
+    return result
+
+
+def index_sources(files, *, limit=4000):
     """Index a verified source mapping. Returns (entries, report)."""
     entries = []
     skipped = unparsed = 0

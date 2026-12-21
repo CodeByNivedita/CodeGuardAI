@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from codeguard.modules import retrieval as repo
 from codeguard.security.inventory import identity
+from codeguard.security.source_reader import EACH
 
 
 class Retrieval(unittest.TestCase):
@@ -44,7 +45,9 @@ class Retrieval(unittest.TestCase):
         for key in ('../a', 'a'*65, 'api_key', 'x\n'):
             with self.assertRaises(ValueError):
                 self.get(key)
-        (self.root / 'extra.py').write_text(' ' * 131073)
+        # Track the configured per-file ceiling rather than a literal, so a
+        # capacity change cannot silently stop this from testing the limit.
+        (self.root / 'extra.py').write_text(' ' * (EACH + 1))
         with self.assertRaises(ValueError):
             self.get()
 

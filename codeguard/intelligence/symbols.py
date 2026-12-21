@@ -13,8 +13,8 @@ import ast
 import re
 from pathlib import PurePosixPath
 
-MAX_SYMBOLS_PER_FILE = 400
-MAX_SOURCE_BYTES = 128 * 1024
+MAX_SYMBOLS_PER_FILE = 600
+MAX_SOURCE_BYTES = 256 * 1024  # keep in step with multi_scan.MAX_FILE
 
 # Node types that name something worth retrieving, per grammar family.
 _TS_KINDS = {

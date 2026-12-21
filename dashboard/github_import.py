@@ -4,7 +4,9 @@ from pathlib import Path
 from urllib.request import Request, build_opener
 from dashboard.github_preview import NoRedirect, preview
 
-LIMIT = 20_000_000
+# Compressed download and expanded total are both bounded by this. The whole
+# archive is held in memory, so it is also the per-session memory ceiling.
+LIMIT = 60_000_000
 
 def extract(raw, root, expected=None, *, replacement=None):
     seen = set()
@@ -78,11 +80,26 @@ def failure(exc):
     if isinstance(exc, zipfile.BadZipFile):
         return 'Invalid or incomplete ZIP response.'
     if isinstance(exc, OSError):
-        return 'Local file or network error. OS code ' + str(getattr(exc,'winerror',None) or exc.errno)
+        # A bare "OS code 28" told the user nothing. Name the common causes.
+        import errno as _errno
+        code = getattr(exc, 'winerror', None) or exc.errno
+        if exc.errno == _errno.ENOSPC or code in (112,):
+            return ('Not enough free disk space to write the snapshot. Free space on '
+                    'the drive holding your temporary folder (TEMP), then retry.')
+        if exc.errno in (_errno.ENAMETOOLONG,) or code in (206, 3):
+            return ('A file path in this repository is too long for this system. '
+                    'Enable long paths in Windows, or select a smaller folder.')
+        if exc.errno == _errno.EACCES or code in (5,):
+            return ('Permission denied writing the snapshot. Check your temporary '
+                    'folder permissions and any antivirus or folder protection.')
+        if exc.errno == _errno.EMFILE:
+            return 'Too many open files while writing the snapshot. Retry.'
+        return ('Could not write the snapshot locally (OS code ' + str(code) +
+                '). Check free disk space and temporary folder permissions.')
     known = {'Invalid GitHub URL':'Invalid public GitHub URL.', 'Public repositories only':'Only public repositories are supported.', 'Invalid GitHub token format':'GitHub token format invalid. Restart and enter a valid token.', 'Too many entries':'Archive exceeds 3,000 entries.',
              'No verified downloads':'No files verified. Check raw.githubusercontent.com access or select a smaller folder.',
-             'Download too large':'ZIP exceeds 20 MB. Choose Analyze Python sources below.',
-             'Snapshot too large':'Expanded archive exceeds 20 MB.',
+             'Download too large':'ZIP exceeds 60 MB. Select a folder, or use the source snapshot.',
+             'Snapshot too large':'Expanded archive exceeds 60 MB. Select a folder inside the repository.',
              'Unsupported path':'Archive contains an unsupported Windows filename.',
              'Duplicate path':'Duplicate or case-conflicting path.',
              'Special file':'Archive contains a link or special file.',

@@ -81,8 +81,8 @@ def choose_sources(files, prompt, issue, *, task='fix'):
     tests that exercise them, and only then falls back to ranking. The returned
     shape is unchanged: path, first line, and redacted whole-line source.
     """
-    from codeguard.intelligence import Retriever, index_sources
-    entries, _ = index_sources(files)
+    from codeguard.intelligence import Retriever, index_sources_cached
+    entries, _ = index_sources_cached(files)
     packet = Retriever(files, entries).retrieve(prompt, issue, task=task)
     return [dict(path=row['path'], line=row['start_line'], source=row['source'])
             for row in packet.rows]
@@ -91,8 +91,8 @@ def choose_sources(files, prompt, issue, *, task='fix'):
 def retrieve_packet(files, prompt, issue, *, task='fix', store=None, pid=None,
                     commit=None):
     """The full retrieval packet, including tiers and gaps, for the workflow."""
-    from codeguard.intelligence import Retriever, index_sources
-    entries, report = index_sources(files)
+    from codeguard.intelligence import Retriever, index_sources_cached
+    entries, report = index_sources_cached(files)
     retriever = Retriever(files, entries, store=store, pid=pid, commit=commit)
     return retriever.retrieve(prompt, issue, task=task), report
 
@@ -327,6 +327,50 @@ def _session_sources(controller, item):
             'source-only', item.commit)
 
 
+_AUDIT_STATUS = {'VERIFIED': 'COMPLETED', 'CANDIDATE': 'COMPLETED',
+                 'REPORTED': 'COMPLETED', 'NO_PATCH': 'COMPLETED',
+                 'BLOCKED': 'INCONCLUSIVE', 'FAILED': 'FAILED'}
+
+
+def _open_audit(store):
+    """Open a fresh audit session for this project.
+
+    A task that ends without closing its session - a provider failure, a
+    declined diff, a crash or the server being stopped - leaves one row in
+    CREATED, and the unique active-session index then refuses every later
+    start_session for the same project. That surfaced as a permanent
+    "audit history could not be opened" block that no folder permission
+    could explain. The dashboard serialises tasks behind one busy lock, so
+    no other writer can still hold that session: close it as INTERRUPTED
+    first, which is exactly what recover_interrupted is for.
+    """
+    store.migrate()
+    try:
+        stale = list(store.list_sessions(status='CREATED'))
+    except Exception:
+        # Reading the index is only how the stale session is found. If that
+        # read fails for a real reason, start_session fails the same way
+        # below and reports it, so nothing is hidden here.
+        stale = []
+    for session in stale:
+        store.recover_interrupted(session.session_id)
+    return store.start_session()
+
+
+def _close_audit(store, sid, state):
+    """Close this task's audit session so the next task can open its own.
+
+    Best effort: a finished task is never turned into a failure because the
+    closing row could not be written. The next run clears it either way.
+    """
+    if sid is None:
+        return
+    try:
+        store.finish_session(sid, _AUDIT_STATUS.get(state, 'INCONCLUSIVE'))
+    except Exception:
+        pass
+
+
 def run_task(controller, item, task, prompt, number, guard, confirm, emit,
              automatic=False):
     """Run one repository task through the shared V2 orchestrator.
@@ -406,14 +450,31 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
                     payload, ensure_ascii=False, indent=2)):
                 refuse('AI request declined.', 'APPROVAL_DECLINED')
             store = controller.store
-            store.migrate()
-            audit['sid'] = store.start_session()
+            try:
+                audit['sid'] = _open_audit(store)
+            except Exception as exc:
+                raise TaskError(
+                    'Local audit history could not be opened, so no paid request '
+                    'was sent (' + type(exc).__name__ + '). Check the private '
+                    'application folder and its permissions.',
+                    stop=dict(code='AUDIT_UNAVAILABLE', state='BLOCKED',
+                              reason='Local audit history could not be opened.',
+                              remediation='Check %LOCALAPPDATA%\\CodeGuardAI '
+                                          'permissions, then retry.',
+                              retryable=True)) from None
         elif not automatic:
             if not confirm('Retry once with validation feedback? Additional AI '
                            'charges may apply.\n' + json.dumps(
                                payload, ensure_ascii=False, indent=2)):
                 refuse('Retry declined. No changes made.', 'APPROVAL_DECLINED')
-        return guard.repository_task(payload, audit=(controller.store, audit['sid']))
+        try:
+            return guard.repository_task(payload, audit=(controller.store, audit['sid']))
+        except TaskError:
+            raise
+        except Exception as exc:
+            # Never surface a bare traceback as "Task interrupted"; name the
+            # failure so the blocked state can say what to do about it.
+            return None, 'provider call raised ' + type(exc).__name__
 
     def validate(task_, source, packet, proposal):
         return validate_changes(task_, source, packet, proposal, occupied_for(proposal))
@@ -448,7 +509,8 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
         verify=verify if automatic else None,
         approve_stage=approve_stage, precheck=precheck, emit=emit,
         static_scan=static_scan, security_scan=security_findings,
-        render_diff=render_diff, retries=1, runtime_retries=1 if automatic else 0)
+        render_diff=render_diff, redact=privacy_text,
+        retries=1, runtime_retries=1 if automatic else 0)
 
     # Offline deterministic correction: with no description and no issue, offer
     # the first verified static rule fix rather than a paid request.
@@ -460,7 +522,12 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
 
     workflow = Workflow(session, caps, project_root=controller.root,
                         memory_directory=getattr(controller.store, 'directory', None))
-    result = workflow.run(task, prompt, issue=issue, automatic=automatic)
+    try:
+        result = workflow.run(task, prompt, issue=issue, automatic=automatic)
+    except BaseException:
+        _close_audit(controller.store, audit['sid'], 'FAILED')
+        raise
+    _close_audit(controller.store, audit['sid'], result.state)
     return _project(result, target, issue, partial, archive, audit['sid'])
 
 
@@ -532,6 +599,7 @@ def _project(result, target, issue, partial, archive, sid):
         'issue': ({'number': issue['number'], 'title': privacy_text(issue['title']),
                    'state': issue['state']} if issue else None),
         'coverage': result.coverage, 'findings': result.findings,
+        'truncation': result.truncation,
         'partial': partial, 'summary': result.summary,
         'status': _legacy_status(result),
         'state': result.state, 'timeline': result.timeline,
@@ -599,8 +667,9 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
         except Exception as e:
             try:
                 frame={'error':str(e) if isinstance(e,TaskError) else
-                       'Task interrupted. Check source access, GitHub availability '
-                       'and local history.'}
+                       'Task stopped on an unexpected ' + type(e).__name__ +
+                       '. No repository files were changed. Check source access, '
+                       'GitHub availability and local history.'}
                 stop=getattr(e,'stop',None)
                 if stop:frame['stop']=stop
                 timeline=getattr(e,'timeline',None)

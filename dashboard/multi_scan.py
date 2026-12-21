@@ -26,7 +26,8 @@ GRAMMARS = {
     'C/C++ header': ('cpp', 'language'), 'HTML': ('html', 'language'),
     'CSS': ('css', 'language'), 'SQL': ('sql', 'language'),
 }
-MAX_FILES, MAX_FILE, MAX_BYTES, MAX_FINDINGS = 600, 128 * 1024, 8 * 1024 * 1024, 250
+# Scan budget. MAX_BYTES is decoded source held in memory during one scan.
+MAX_FILES, MAX_FILE, MAX_BYTES, MAX_FINDINGS = 2000, 256 * 1024, 24 * 1024 * 1024, 250
 MARKERS = {'package.json', 'pyproject.toml', 'requirements.txt', 'pom.xml',
            'build.gradle', 'build.gradle.kts', 'CMakeLists.txt', 'Makefile', 'tsconfig.json'}
 
@@ -251,6 +252,7 @@ def inspect_file(path,raw):
 def scan(files, *, partial=False):
     counts, states, rows, candidates, skipped = Counter(),Counter(),[],{},Counter()
     manifests=[]; frameworks=set(); processed=used=total_findings=0
+    budget=Counter()
     for path,raw in sorted(files.items()):
         lang=language(path)
         if not allowed(path):
@@ -266,6 +268,13 @@ def scan(files, *, partial=False):
                 except (ValueError,TypeError,AttributeError): pass
         if not lang: continue
         if raw is None or len(raw)>MAX_FILE or processed>=MAX_FILES or used+len(raw)>MAX_BYTES:
+            # Record which budget stopped this file. `partial` means a
+            # source-only snapshot; a scan truncated by its own budget is a
+            # different thing and used to be reported only as a bare count.
+            if raw is not None:
+                if len(raw)>MAX_FILE: budget['over_file']+=1
+                elif processed>=MAX_FILES: budget['over_count']+=1
+                else: budget['over_bytes']+=1
             skipped[lang]+=1; continue
         processed+=1; used+=len(raw)
         state, findings=inspect_file(path,raw)
@@ -290,6 +299,21 @@ def scan(files, *, partial=False):
             parser_errors=states[lang,'parse_error'], unavailable=states[lang,'unavailable'],
             skipped=skipped[lang]+states[lang,'skipped'],
             verification='Parser + static rules; eligible candidate retest' if lang in ('Python','JavaScript','TypeScript') else 'Parser + static rules only'))
+    if budget['over_count']:
+        limit_hit=('%d file(s) were not scanned: this scan reads at most %d files. '
+                   'Select a folder inside the repository to focus it.'
+                   % (budget['over_count'], MAX_FILES))
+    elif budget['over_bytes']:
+        limit_hit=('%d file(s) were not scanned: this scan reads at most %d MB of '
+                   'source. Select a folder inside the repository to focus it.'
+                   % (budget['over_bytes'], MAX_BYTES//(1024*1024)))
+    elif budget['over_file']:
+        limit_hit=('%d file(s) were skipped for exceeding the %d KB per-file limit.'
+                   % (budget['over_file'], MAX_FILE//1024))
+    else:
+        limit_hit=''
     return dict(findings=rows, coverage=coverage, scanned=sum(counts.values()), manifests=manifests[:80],
                 frameworks=sorted(frameworks), omitted=sum(skipped.values())+sum(v for (l,s),v in states.items() if s in ('skipped','unavailable')),
-                total_findings=total_findings, partial=partial, limits=dict(files=MAX_FILES,bytes=MAX_BYTES,findings=MAX_FINDINGS)), candidates
+                total_findings=total_findings, partial=partial, truncated=bool(limit_hit), limit_hit=limit_hit,
+                findings_truncated=total_findings>len(rows),
+                limits=dict(files=MAX_FILES,bytes=MAX_BYTES,findings=MAX_FINDINGS)), candidates
