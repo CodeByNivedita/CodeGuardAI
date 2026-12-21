@@ -54,12 +54,28 @@ def encode(cfg, text, history):
         del messages[1:3]
 
 
+class Withheld(ValueError):
+    """Category only. Never pass provider text into errors."""
+
+
 def read(data):
     choices = data["choices"]
     if type(choices) is not list or len(choices) != 1:
         raise ValueError
     choice = choices[0]
+    if type(choice) is not dict:
+        raise ValueError
+    if choice.get("finish_reason") == "length":
+        raise Withheld("review_length")
+    if choice.get("finish_reason") == "content_filter":
+        raise Withheld("review_filtered")
     msg = choice["message"]
+    if type(msg) is not dict:
+        raise ValueError
+    if msg.get("refusal"):
+        raise Withheld("review_refused")
+    if isinstance(msg.get("content"), str) and len(msg["content"]) > 6000:
+        raise Withheld("review_oversize")
     if (choice["finish_reason"] != "stop" or msg["role"] != "assistant"
             or set(msg) - {"role", "content", "refusal", "annotations"}
             or msg.get("refusal") or msg.get("annotations")
@@ -68,6 +84,8 @@ def read(data):
     # Common GitHub instructions include a public URL. Never render active links.
     text = re.sub(r"https://(github[.]com|docs[.]github[.]com)(?=[/\s]|$)", r"\1",
                   msg["content"].strip())
+    if not text:
+        raise Withheld("review_empty")
     if not safe(text):
-        raise ValueError
+        raise Withheld("review_privacy")
     return text

@@ -3,7 +3,10 @@ import re
 
 from codeguard.security.inventory import Reader, read_manifest, safe_name
 
-FILES, EACH, TOTAL = 200, 128 * 1024, 2 * 1024 * 1024
+# Source-only scope. A 2 MB / 200-file budget could not hold a mid-sized
+# library such as pendulum, so a connect silently truncated or found nothing.
+# These bound memory and scan time; raise them together, never one alone.
+FILES, EACH, TOTAL = 900, 256 * 1024, 12 * 1024 * 1024
 EXCLUDED = re.compile(r"(?i)(?:^|[._ -])(?:config|settings|private|local|generated|pb2|env|authdata|keys?)(?:[._ -]|$)")
 
 

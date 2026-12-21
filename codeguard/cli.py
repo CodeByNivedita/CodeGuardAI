@@ -415,6 +415,21 @@ def linked_local(apply: bool = False):
         raise typer.Exit(1)
 
 
+@app.command("repair-plan")
+def repair_plan(test: str = "", line: int = 0, snapshot: str = ""):
+    """Map methods, or locate a reported pytest assertion with --test and optional --line."""
+    import json
+    from codeguard.modules.method_plan import inspect
+    try:
+        report = inspect(Path.cwd(), test, line, snapshot)
+    except Exception:
+        typer.echo("Check snapshot, Python layout, exact test ID and unique assertion line.", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(report, indent=2, ensure_ascii=True))
+    if report.get("plan", {}).get("status") == "INCONCLUSIVE":
+        raise typer.Exit(2)
+
+
 @app.command("repo-map")
 def repository_map():
     """Read local Python structure and static test associations without running project code."""

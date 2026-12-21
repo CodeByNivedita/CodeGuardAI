@@ -2,3 +2,14 @@ fastapi>=0.115,<1
 uvicorn>=0.35,<1
 websockets>=14,<17
 httpx>=0.27,<1
+
+# Trusted parsers: source-only analysis, never imports repository modules.
+tree-sitter==0.25.2
+tree-sitter-javascript==0.25.0
+tree-sitter-typescript==0.23.2
+tree-sitter-java==0.23.5
+tree-sitter-c==0.24.2
+tree-sitter-cpp==0.23.4
+tree-sitter-html==0.23.2
+tree-sitter-css==0.25.0
+tree-sitter-sql==0.3.13

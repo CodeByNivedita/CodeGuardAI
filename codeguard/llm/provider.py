@@ -25,8 +25,10 @@ def complete(settings, body, deadline):
     if settings.cloud is not True:
         raise PermissionError
     key = os.environ.get("CODEGUARD_LLM_API_KEY", "")
-    if not key or len(key) > 1024 or not key.isascii() or not key.isprintable() or " " in key:
-        raise ValueError
+    if not key:
+        raise ValueError("CODEGUARD_LLM_API_KEY is not set")
+    if len(key) > 1024 or not key.isascii() or not key.isprintable() or " " in key:
+        raise ValueError("CODEGUARD_LLM_API_KEY is malformed (space or non-ASCII)")
     remaining = deadline - monotonic()
     if remaining <= 0:
         raise TimeoutError
@@ -40,7 +42,10 @@ def complete(settings, body, deadline):
                      {"Content-Type": "application/json", "Authorization": "Bearer " + key})
         with conn.getresponse() as response:
             if response.status != 200:
-                raise OSError
+                # The status is the whole diagnosis: 401 is a bad key, 404 a
+                # bad model name, 429 rate limiting, 402 no credit. Throwing
+                # it away left every one of them as a bare "unavailable".
+                raise OSError("provider returned HTTP %d" % response.status)
             return response.read(LIMIT + 1)
     finally:
         conn.close()

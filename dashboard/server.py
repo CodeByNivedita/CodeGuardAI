@@ -99,6 +99,10 @@ def snapshot(controller, cloud):
 def create_app(controller, key, guard=None):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     busy = threading.Lock()
+    from dashboard.import_agent import attach
+    register, registry = attach(app, key, HOST, ORIGIN, busy, guard, controller)
+    from dashboard.workspace_api import attach_workspace, ACTIONS as V2_ACTIONS
+    attach_workspace(app, key, HOST, ORIGIN, busy, controller, registry, guard=guard)
     conversations = {}
     try:
         scan_root = canonicalize_root(controller.root)
@@ -143,7 +147,7 @@ def create_app(controller, key, guard=None):
         h = request.headers
         if (h.get("host") != HOST or h.get("origin", ORIGIN) != ORIGIN
                 or (request.method != "GET" and not (
-                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence", "/api/agent-proof")
+                    request.method == "POST" and request.url.path in ("/api/inventory", "/api/code-intelligence", "/api/agent-proof", "/api/github-import") + V2_ACTIONS
                     and h.get("origin") == ORIGIN))):
             return Response(status_code=403)
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
@@ -299,6 +303,44 @@ def create_app(controller, key, guard=None):
                 await ws.close()
             except Exception:
                 pass
+
+    @app.get("/api/github-preview")
+    async def github_preview(url: str, branch: str = ""):
+        from dashboard.github_preview import preview
+        from dashboard.github_import import failure
+        if len(url) > 256 or len(branch) > 256:
+            return Response(status_code=400)
+        if not busy.acquire(blocking=False):
+            return Response(status_code=409)
+        try:
+            return await asyncio.to_thread(preview, url, branch)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error":failure(exc)},status_code=400)
+        finally:
+            busy.release()
+
+    @app.post("/api/github-import")
+    async def github_import(url: str, branch: str, commit: str, request: Request, sample_only: bool = False, python_only: bool = False, folder: str = "", multi_only: bool = False):
+        from dashboard.github_import import import_snapshot, sample, failure
+        if len(folder)>120 or len(url)>256 or len(branch)>256 or not re.fullmatch(r"[a-f0-9]{40}", commit):
+            return Response(status_code=400)
+        if request.headers.get("content-length", "0") != "0":
+            return Response(status_code=400)
+        if not busy.acquire(blocking=False):
+            return Response(status_code=409)
+        try:
+            if python_only or multi_only:
+                from dashboard.python_view import import_python
+                return await asyncio.to_thread(import_python, url, branch, commit, folder, register, multi=multi_only)
+            if sample_only:
+                return await asyncio.to_thread(sample, url, branch, commit, folder)
+            return await asyncio.to_thread(import_snapshot, url, branch, commit, register)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error":failure(exc)}, status_code=400)
+        finally:
+            busy.release()
 
     if DIST.is_dir():
         app.mount("/", StaticFiles(directory=DIST, html=True))

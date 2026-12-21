@@ -1,9 +1,10 @@
 # CodeGuard AI
 
-A human-supervised Python developer agent for Windows. Ask questions about
-a repository in English, Hindi or Hinglish. On supported Python fixtures,
-diagnose a failure, review a proposed change and inspect the evidence after
-a repair.
+A human-supervised developer agent for Windows. Connect a public GitHub
+repository for automatic multi-language static analysis, inspect evidence
+and review approval-gated candidate fixes. For eligible Python projects,
+TestGuard and ProofGuard support independently authorized runtime repairs.
+Ask questions in English, Hindi or Hinglish.
 
 **Local MVP · Live publication blocked**
 The offline demo exercises real local routing, file operations and receipt
@@ -23,9 +24,39 @@ unchanged, and a simulated receipt cannot pass production verification.
 It then runs 20 offline cases. Look for **OFFLINE_PASS**. The command does
 not install dependencies, start the dashboard or edit your project files.
 
+[Version 2 architecture](docs/V2_ARCHITECTURE.md) ·
 [Three-minute walkthrough](docs/MVP_WALKTHROUGH.md) ·
 [Readiness and limits](docs/MVP_STATUS.md) ·
 [Security design](docs/SECURITY.md)
+
+## Version 2
+
+The dashboard is organised into Workspace, Development and Management groups.
+Connect a repository once and every workflow shares it, with the active branch,
+commit and runtime readiness shown in a global header.
+
+All six development workflows run through one orchestrator and one lifecycle:
+
+```
+IMPORTED → ANALYSING → PLANNING → EDITING → TESTING
+   → VERIFIED · CANDIDATE · REPORTED · NO_PATCH · BLOCKED · FAILED
+```
+
+Only `VERIFIED` is ever described as a repair, and it requires runtime evidence
+bound to the exact diff and commit. A blocked task always shows the action that
+clears it.
+
+Source selection is symbol-aware: exact definitions first, then the tests that
+exercise them, then ranking. Measure it with
+
+```powershell
+.\.venv\Scripts\python.exe -B -m benchmarks.retrieval
+```
+
+Durable memory lives beside the audit history in the same private folder. It
+keeps hashes, symbol names, line ranges and identifier terms — never file
+contents or credentials — and the Agent Memory tab inspects, limits and deletes
+it.
 
 ## New Windows checkout
 
@@ -91,7 +122,7 @@ application and rollback retain their own checks. PushGuard previews and
 rehearsals cannot publish. A matching receipt describes a historical check
 against the observed workspace. It grants no release authority.
 
-## Optional dashboard
+## GitHub repository agent dashboard
 
 For first-time setup only, review and install dashboard dependencies.
 
@@ -108,7 +139,14 @@ Start the built dashboard from the repository root.
 ```
 
 Open the private loopback link printed by the server. Keep the URL and
-session IDs private. Select **Agent workspace** to inspect recorded events
+session IDs private. In **Agent Workspace**, enter a public repository URL
+and select **Connect & scan**. Download, source parsing, and findings are
+automatic. Inspect severity, file/line, source evidence and a suggested diff.
+Approved deterministic fixes create a separate candidate; static rechecks
+and SHA-256 receipt are recorded. This is not a project runtime test.
+See [the GitHub agent guide](docs/GITHUB_AGENT.md) for supported languages,
+limits, candidate history and the existing runtime repair workflow.
+Select **Agent activity & evidence** to inspect recorded events
 or load an offline benchmark report. Demo fixtures are deleted on exit,
 so their sessions do not appear in your project history. Stop with Ctrl+C.
 
