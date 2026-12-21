@@ -82,5 +82,5 @@ def preview(url, branch=''):
     if not re.fullmatch(r'[a-f0-9]{40}', sha):
         raise ValueError('Invalid commit')
     tree = api(base + '/git/trees/' + sha + '?recursive=1')
-    entries = [{'path': e['path'], 'type': e['type'], 'mode':e.get('mode'), 'size':e.get('size',0), 'sha':e.get('sha','')} for e in tree['tree'][:1000] if e['type'] in ('tree','blob','commit')]
-    return {'repository':meta['full_name'], 'branch':chosen, 'branches':list(dict.fromkeys([default]+branches)), 'commit':sha, 'entries':entries, 'truncated':bool(tree.get('truncated') or len(tree['tree'])>1000)}
+    entries = [{'path': e['path'], 'type': e['type'], 'mode':e.get('mode'), 'size':e.get('size',0), 'sha':e.get('sha','')} for e in tree['tree'][:5000] if e['type'] in ('tree','blob','commit')]
+    return {'repository':meta['full_name'], 'branch':chosen, 'branches':list(dict.fromkeys([default]+branches)), 'commit':sha, 'entries':entries, 'truncated':bool(tree.get('truncated') or len(tree['tree'])>5000)}

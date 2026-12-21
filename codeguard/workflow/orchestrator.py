@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from codeguard.intelligence import Retriever, file_hashes, index_sources, source_digest
+from codeguard.intelligence import (Retriever, file_hashes, index_sources_cached,
+                                    source_digest)
 from codeguard.memory import MemoryStore, project_id
 from codeguard.workflow import lifecycle, proof
 
@@ -62,6 +63,7 @@ class Capabilities:
     approve_stage: Callable = lambda diff: True   # approval before writing a candidate
     precheck: Callable = lambda changes: None     # raise if the source moved under us
     emit: Callable = lambda text: None       # progress callback
+    redact: Callable = lambda text: text     # local privacy gate for outbound text
     static_scan: Callable | None = None      # (files) -> (report, candidates)
     security_scan: Callable | None = None    # (files) -> findings
     render_diff: Callable | None = None      # (changes) -> unified diff text
@@ -126,6 +128,7 @@ class Result:
     memory: dict = field(default_factory=dict)
     issue: dict | None = None
     security: list = field(default_factory=list)
+    truncation: str = ""
     runtime: str = "NOT RUN"
     runtime_report: dict | None = None
 
@@ -213,7 +216,7 @@ class Workflow:
         Freshness is checked against stored content hashes, so a changed file
         is reindexed instead of being served from an earlier commit's rows.
         """
-        entries, report = index_sources(self.session.files)
+        entries, report = index_sources_cached(self.session.files)
         self.entries = entries
         self.index_key = self.session.index_key(source_digest(self.session.files))
         stale = None
@@ -292,6 +295,9 @@ class Workflow:
         if self.caps.static_scan is not None:
             static, _ = self.caps.static_scan(self.session.files)
             result.coverage = static.get("coverage", [])
+            # If the scan stopped at its own budget, say so: a silent partial
+            # scan looks identical to a clean one.
+            result.truncation = static.get("limit_hit", "") or ""
             result.findings = [
                 {k: row[k] for k in ("path", "line", "title", "status", "detail")
                  if k in row} for row in static.get("findings", [])[:35]]
@@ -358,10 +364,18 @@ class Workflow:
         if self.caps.propose is None:
             return self._halt("AI_DISABLED", result=result)
 
+        # The packet stays unnumbered: validation compares it byte for byte
+        # against the real file. The provider gets a numbered copy, because the
+        # model is instructed to answer with displayed inclusive line numbers
+        # and cannot do that against source with no numbers on it.
+        sources = packet.as_sources()
         payload = dict(task=task, frameworks=static.get("frameworks", []),
-                       request=prompt[:1400], issue=issue,
+                       request=self.caps.redact(prompt)[:1400],
+                       issue=({"title": self.caps.redact(issue.get("title", ""))[:300],
+                               "body": self.caps.redact(issue.get("body", ""))[:1600]}
+                              if issue else None),
                        success_criterion=CRITERIA.get(task, ""),
-                       sources=packet.as_sources())
+                       sources=numbered(sources))
         if result.memory["recalled"]:
             # Prior verified lessons only. An unverified guess is never offered
             # to the model as if it were established.
@@ -369,7 +383,12 @@ class Workflow:
                 r["lesson"] for r in result.memory["recalled"] if r["verified"]][:3]
 
         self._enter(lifecycle.EDITING, "Requesting a bounded patch proposal")
-        outcome_ = self._propose_and_verify(task, payload, packet, issue, result,
+        payload, dropped = fit_payload(payload)
+        if dropped:
+            self.timeline.note("Context trimmed to %d source(s) to fit the provider "
+                               "request limit." % len(payload["sources"]))
+            sources = sources[:len(payload["sources"])]
+        outcome_ = self._propose_and_verify(task, payload, sources, issue, result,
                                             automatic)
         if isinstance(outcome_, Result):
             return outcome_
@@ -418,7 +437,7 @@ class Workflow:
 
     # ------------------------------------------------ propose, retry, verify
 
-    def _propose_and_verify(self, task, payload, packet, issue, result, automatic):
+    def _propose_and_verify(self, task, payload, sources, issue, result, automatic):
         """Run the bounded propose → validate → test cycle.
 
         A corrected proposal is requested only when the refusal says the model
@@ -430,7 +449,6 @@ class Workflow:
         attempts = 1 + max(0, int(self.caps.retries))
         runtime_budget = max(0, int(self.caps.runtime_retries)) if automatic else 0
         last_good = None
-        sources = packet.as_sources()
 
         for attempt in range(attempts + runtime_budget):
             proposal, error = self.caps.propose(payload, attempt)
@@ -439,7 +457,13 @@ class Workflow:
                     self.timeline.note("Retry unavailable; keeping the earlier "
                                        "unverified candidate.")
                     return last_good
-                return self._halt("AI_UNAVAILABLE", result=result,
+                # Errors may arrive as "code: cause"; branch on the code.
+                word = str(error).split(":", 1)[0].strip()
+                # budget_exhausted is a LOCAL limit, never the provider's
+                # answer, so it must not send the user off to check billing.
+                code = ("BUDGET_EXHAUSTED" if word == "budget_exhausted"
+                        else "AI_UNAVAILABLE")
+                return self._halt(code, result=result,
                                   detail=str(error)[:120] if error else "")
 
             try:
@@ -533,6 +557,42 @@ class Workflow:
             except Exception:
                 pass
         return result
+
+
+# The planner refuses a request body over this size, so trim here where the
+# reason can be explained rather than letting it fail as "invalid_response".
+PAYLOAD_LIMIT = 9000
+
+
+def numbered(rows):
+    """Prefix each shared line with its real file line number, as V1 did.
+
+    The provider prompt tells the model to answer with displayed inclusive line
+    numbers. Sending source without them meant every numbered edit was a guess,
+    so anchors failed validation.
+    """
+    out = []
+    for row in rows:
+        lines = row["source"].split("\n")
+        out.append(dict(path=row["path"], line=row["line"],
+                        source="\n".join("%d: %s" % (number, text) for number, text
+                                         in enumerate(lines, row["line"]))))
+    return out
+
+
+def fit_payload(payload, limit=PAYLOAD_LIMIT):
+    """Drop the weakest sources until the request fits. Returns (payload, dropped)."""
+    import json as _json
+
+    def size(data):
+        return len(_json.dumps(data, ensure_ascii=False).encode())
+
+    sources = list(payload.get("sources") or ())
+    dropped = 0
+    while sources and size(dict(payload, sources=sources)) > limit:
+        sources.pop()
+        dropped += 1
+    return dict(payload, sources=sources), dropped
 
 
 def redact_output(text):

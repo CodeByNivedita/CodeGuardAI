@@ -482,6 +482,7 @@ class Retriever:
                      tier="test", why="tests %s" % ", ".join(hit["names"][:3]))
 
         # Tiers 3 and 4 — lexical and semantic ranking over the remainder.
+        implementation_pool = []
         query = redaction.query_terms(
             "%s %s %s" % (prompt or "",
                           (issue or {}).get("title", "") if issue else "",
@@ -530,6 +531,10 @@ class Retriever:
             else:
                 ceiling = rows
             ordered = _rank(fused, 40)
+            # Kept for the test-only fallback further down: the best ranked
+            # chunks that are not tests, whatever the relevance cliff says.
+            implementation_pool = [chunks[key] for key in ordered
+                                   if not chunks[key].get("is_test")][:6]
             # Relevance cliff: once ranked candidates fall far below the best
             # one, they are vocabulary coincidences. Returning fewer, stronger
             # sources beats padding the packet with lookalikes.
@@ -574,10 +579,62 @@ class Retriever:
                         "Runtime verification cannot establish this repair. Generate a "
                         "regression test, or accept a statically checked candidate."))
 
+        # The mirror of the expansion above: a change task whose packet holds
+        # only tests asks the model to edit source it was never shown, and
+        # test files are protected, so every proposal is refused however good
+        # the model is. Pull in the implementation those tests exercise.
+        if (expand and task in ("fix", "feature", "refactor")
+                and selected and all(r["is_test"] for r in selected)):
+            wanted = []
+            for row in selected:
+                if row.get("symbol"):
+                    wanted.append(row["symbol"])
+                stem = row["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                wanted.extend(redaction.split_identifier(stem))
+            seen_names = set()
+            for name in wanted:
+                leaf = (name or "").split(".")[-1]
+                if len(leaf) < 3 or leaf.lower() in seen_names:
+                    continue
+                seen_names.add(leaf.lower())
+                for hit in self.definitions(leaf):
+                    if hit.get("is_test"):
+                        continue
+                    if take(hit["path"], hit.get("start_line", 1),
+                            hit.get("end_line", hit.get("start_line", 1)) + 20,
+                            tier="definition", symbol=hit.get("symbol", ""),
+                            why="implementation under test"):
+                        packet.expanded = True
+                        break
+                if any(not r["is_test"] for r in selected):
+                    break
+            if all(r["is_test"] for r in selected):
+                # No definition matched the test names either. Fall back to the
+                # best ranked implementation chunk, ignoring the relevance
+                # cliff: a weak editable source beats a packet of pure tests,
+                # which cannot produce any accepted edit at all.
+                for row in implementation_pool:
+                    if take(row["path"], row["start_line"], row["end_line"],
+                            tier="editable", symbol=row.get("symbol", ""),
+                            why="nearest editable source"):
+                        packet.expanded = True
+                        break
+            if all(r["is_test"] for r in selected):
+                packet.gaps.append(Gap(
+                    "NO_EDITABLE_SOURCE",
+                    "Only test files matched this request, and tests are "
+                    "protected from edits.",
+                    "Name the file or function to change, or quote the failing "
+                    "behaviour, so the implementation can be located."))
+
         # Strongest evidence first. The model reads this in order, and so does
         # the reviewer, so an exact definition must not sit behind a wide
         # file-header window that merely shares a path.
-        order = {"definition": 0, "named-path": 1, "test": 2, "ranked": 3}
+        # "editable" outranks tests here on purpose: on a change task it is
+        # the only row an edit can land in, and the payload is trimmed from
+        # the end, so leaving it last threw away the one source that mattered.
+        order = {"definition": 0, "named-path": 1, "editable": 2,
+                 "test": 3, "ranked": 4}
         selected.sort(key=lambda row: (order.get(row["tier"], 9), row["path"],
                                        row["start_line"]))
         packet.rows = selected[:rows]

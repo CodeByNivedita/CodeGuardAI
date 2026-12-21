@@ -525,3 +525,99 @@ def test_read_only_report_is_not_recorded_as_blocked(session, project):
     store = MemoryStore(project, directory=memory_at(project)).migrate()
     pid = project_id("github", "example/app")
     assert store.experiences(pid)[0]["outcome"] == "reported"
+
+
+# ------------------------------------------- what is sent to the provider
+
+def captured(session, project, tmp_path, prompt="handle() should strip its input",
+             issue=None):
+    """Run one task and return the payload the provider capability received."""
+    seen = {}
+
+    def propose(payload, attempt):
+        seen.update(payload)
+        return PROPOSAL, None
+
+    run(session, capabilities(tmp_path, propose=propose,
+                              redact=__import__(
+                                  "dashboard.task_agent", fromlist=["privacy_text"]
+                              ).privacy_text),
+        project, prompt=prompt, issue=issue)
+    return seen
+
+
+def test_provider_sources_carry_line_numbers(session, project, tmp_path):
+    """The prompt tells the model to use displayed line numbers, so send them."""
+    payload = captured(session, project, tmp_path)
+    row = next(r for r in payload["sources"] if r["path"] == "app/core.py")
+    first = row["source"].split("\n")[0]
+    assert first.startswith("%d: " % row["line"])
+
+
+def test_validation_packet_stays_unnumbered(session, project, tmp_path):
+    """Validation compares against the real file, so its copy must be raw."""
+    seen = {}
+
+    def validate(task, files, packet, proposal):
+        seen["packet"] = packet
+        from dashboard.task_agent import validate_changes
+        return validate_changes(task, files, packet, proposal, set())
+
+    run(session, capabilities(tmp_path, validate=validate), project)
+    assert not seen["packet"][0]["source"].startswith("1: ")
+
+
+def test_numbered_edit_from_the_model_validates(session, project, tmp_path):
+    """End to end: the model answers with line numbers and the edit applies."""
+    def propose(payload, attempt):
+        row = next(r for r in payload["sources"] if r["path"] == "app/core.py")
+        line = next(l for l in row["source"].split("\n") if "return value" in l)
+        number = int(line.split(":", 1)[0])
+        return {"summary": "strip the input",
+                "edits": [{"path": "app/core.py", "start_line": number,
+                           "end_line": number,
+                           "new": "    return value.strip()"}]}, None
+
+    result = run(session, capabilities(tmp_path, propose=propose), project)
+    assert result.changed == ["app/core.py"]
+    assert "value.strip()" in result.diff
+
+
+def test_request_passes_through_the_privacy_gate(session, project, tmp_path):
+    payload = captured(session, project, tmp_path,
+                       prompt='handle() broke, key sk-abcdefghijklmnopqrstuvwx')
+    assert "sk-abcdefghijklmnopqrstuvwx" not in json.dumps(payload)
+
+
+def test_issue_is_redacted_and_bounded(session, project, tmp_path):
+    issue = {"number": 7, "state": "open", "title": "handle() fails",
+             "body": "token=abcdefghijklmnopqrstuvwxyz0123456789\n" + "x" * 5000}
+    payload = captured(session, project, tmp_path, issue=issue)
+    assert set(payload["issue"]) == {"title", "body"}
+    assert len(payload["issue"]["body"]) <= 1600
+    assert "abcdefghijklmnopqrstuvwxyz0123456789" not in json.dumps(payload)
+
+
+def test_payload_is_trimmed_to_the_provider_limit():
+    from codeguard.workflow.orchestrator import PAYLOAD_LIMIT, fit_payload
+    big = dict(task="fix", request="x",
+               sources=[dict(path="f%d.py" % i, line=1, source="y" * 3000)
+                        for i in range(8)])
+    fitted, dropped = fit_payload(big)
+    assert dropped > 0
+    assert len(json.dumps(fitted, ensure_ascii=False).encode()) <= PAYLOAD_LIMIT
+    assert fitted["sources"] == big["sources"][:len(fitted["sources"])]
+
+
+def test_small_payload_is_untouched():
+    from codeguard.workflow.orchestrator import fit_payload
+    small = dict(task="fix", request="x",
+                 sources=[dict(path="a.py", line=1, source="def f(): pass")])
+    fitted, dropped = fit_payload(small)
+    assert dropped == 0 and fitted == small
+
+
+def test_numbering_starts_at_the_real_file_line():
+    from codeguard.workflow.orchestrator import numbered
+    rows = numbered([dict(path="a.py", line=40, source="one\ntwo")])
+    assert rows[0]["source"] == "40: one\n41: two"

@@ -74,6 +74,7 @@ export type RunResult = {
   findings?: Finding[];
   security?: Finding[];
   partial?: boolean;
+  truncation?: string;
   sources?: RetrievalSource[];
   retrieval?: {
     tiers?: Record<string, number>;

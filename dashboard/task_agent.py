@@ -81,8 +81,8 @@ def choose_sources(files, prompt, issue, *, task='fix'):
     tests that exercise them, and only then falls back to ranking. The returned
     shape is unchanged: path, first line, and redacted whole-line source.
     """
-    from codeguard.intelligence import Retriever, index_sources
-    entries, _ = index_sources(files)
+    from codeguard.intelligence import Retriever, index_sources_cached
+    entries, _ = index_sources_cached(files)
     packet = Retriever(files, entries).retrieve(prompt, issue, task=task)
     return [dict(path=row['path'], line=row['start_line'], source=row['source'])
             for row in packet.rows]
@@ -91,8 +91,8 @@ def choose_sources(files, prompt, issue, *, task='fix'):
 def retrieve_packet(files, prompt, issue, *, task='fix', store=None, pid=None,
                     commit=None):
     """The full retrieval packet, including tiers and gaps, for the workflow."""
-    from codeguard.intelligence import Retriever, index_sources
-    entries, report = index_sources(files)
+    from codeguard.intelligence import Retriever, index_sources_cached
+    entries, report = index_sources_cached(files)
     retriever = Retriever(files, entries, store=store, pid=pid, commit=commit)
     return retriever.retrieve(prompt, issue, task=task), report
 
@@ -177,12 +177,46 @@ def test_path(path):
     return (any(x.lower() in ('test','tests','spec','specs','__tests__') for x in parts[:-1])
             or name.startswith('test_') or bool(re.search(r'(?:_test\.py|\.(?:test|spec)\.[a-z]+)$',name)))
 
+def _anchor_offsets(text, old, normalized_old, rows):
+    """Narrow a repeated anchor to the occurrence inside the shared window.
+
+    Returns the matching character offsets in `text`: one when the shared
+    source pins the anchor to a single line, otherwise all of them, so the
+    caller still refuses an edit it cannot place.
+    """
+    wanted = set()
+    for row in rows:
+        shared = row['source']
+        at = shared.find(normalized_old)
+        if at < 0 or shared.find(normalized_old, at + 1) >= 0:
+            continue                      # absent, or ambiguous within the window
+        wanted.add(row['line'] + shared.count('\n', 0, at))
+    if not wanted:
+        return [m for m in _all_offsets(text, old)]
+    hits = [off for off in _all_offsets(text, old)
+            if text.count('\n', 0, off) + 1 in wanted]
+    return hits or [m for m in _all_offsets(text, old)]
+
+
+def _all_offsets(text, needle):
+    start = text.find(needle)
+    while start >= 0:
+        yield start
+        start = text.find(needle, start + 1)
+
+
 def validate_changes(task, files, packet, proposal, occupied=None):
     require(type(proposal) is dict and set(proposal)=={'summary','edits'}, 'Unexpected model response.')
     summary, edits = proposal['summary'],proposal['edits']
     require(type(summary) is str and 0<len(summary)<=2400 and type(edits) is list and len(edits)<=6, 'Invalid proposal.')
     changes={}
-    context={row['path']:row for row in packet}
+    # A file large enough to be split is shared as SEVERAL rows, so keep them
+    # all. Keying by path kept only the last one, and an anchor the model took
+    # from any earlier chunk was rejected as "not present in shared source" -
+    # which is most real repositories, on every task that edits a big file.
+    context={}
+    for row in packet:
+        context.setdefault(row['path'], []).append(row)
     for edit in edits:
         require(type(edit) is dict and set(edit) in ({'path','old','new'},{'path','start_line','end_line','new'}), 'Invalid edit shape.')
         path,new=edit['path'],edit['new']
@@ -191,10 +225,16 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         if numbered:
             require(path in context and path in files and ms.editable(path) and task!='tests',
                     'Line edit path is not a shared editable source.')
-            row=context[path]; first,last=edit['start_line'],edit['end_line']
-            base=row['line']; shared=row['source'].split('\n')
-            require(type(first) is int and type(last) is int and base<=first<=last<base+len(shared),
+            first,last=edit['start_line'],edit['end_line']
+            require(type(first) is int and type(last) is int,
                     'Line edit is outside displayed source range.')
+            window=None
+            for row in context[path]:
+                base=row['line']; lines=row['source'].split('\n')
+                if base<=first<=last<base+len(lines):
+                    window=(base,lines); break
+            require(window is not None, 'Line edit is outside displayed source range.')
+            base,shared=window
             actual=files[path].decode('utf-8').splitlines(keepends=True)
             require(last<=len(actual), 'Line edit exceeds file length.')
             selected=actual[first-1:last]
@@ -217,16 +257,31 @@ def validate_changes(task, files, packet, proposal, occupied=None):
             text=before.decode('utf-8')
             normalized_old=old.replace('\r\n','\n')
             if not numbered:
-                shared=context[path]['source']
-                require(normalized_old in shared or
-                        (normalized_old.endswith('\n') and shared.endswith(normalized_old[:-1])),
+                require(any(normalized_old in shared or
+                            (normalized_old.endswith('\n')
+                             and shared.endswith(normalized_old[:-1]))
+                            for shared in (r['source'] for r in context[path])),
                         'Exact old snippet is not present in shared source.')
             if '\r\n' in text: old=normalized_old.replace('\n','\r\n'); new=new.replace('\r\n','\n').replace('\n','\r\n')
             if numbered:
                 after=(''.join(actual[:first-1])+new+''.join(actual[last:])).encode()
             else:
-                require(text.count(old)==1,'Edit anchor missing or ambiguous. Narrow the task and retry.')
-                after=text.replace(old,new,1).encode()
+                offsets=[]
+                start=text.find(old)
+                while start>=0:
+                    offsets.append(start)
+                    start=text.find(old,start+1)
+                require(offsets,'Edit anchor missing or ambiguous. Narrow the task and retry.')
+                if len(offsets)>1:
+                    # The anchor repeats in the file but the model only saw one
+                    # window of it, so the window says which one it meant. Without
+                    # this, any helper whose signature appears twice - common in
+                    # real code - refused every edit the model could write.
+                    offsets=_anchor_offsets(text,old,normalized_old,context[path])
+                    require(len(offsets)==1,
+                            'Edit anchor missing or ambiguous. Narrow the task and retry.')
+                cut=offsets[0]
+                after=(text[:cut]+new+text[cut+len(old):]).encode()
         else:
             require(task in ('feature','tests') and path not in files and
                     (occupied is not None and path.casefold() not in occupied) and
@@ -309,12 +364,35 @@ def _legacy_status(result):
     return 'CANDIDATE STAGED \u2014 RUNTIME TESTS FAILED'
 
 
+IMPORT_IDLE_SECONDS = 3600
+
+
+def session_is_live(item, *, touch=True):
+    """True while an imported session is still usable.
+
+    The window is idle time, not age. It used to run from the moment of
+    import, so a session being worked on steadily still died exactly one
+    hour in - "Import expired" with no way back but re-importing. The
+    archive is pinned to a commit and held in memory, so nothing about it
+    goes stale while it is in use; the window is only there so abandoned
+    sessions can be let go.
+    """
+    if item is None:
+        return False
+    last = getattr(item, 'used', None) or item.created
+    if monotonic() - last >= IMPORT_IDLE_SECONDS:
+        return False
+    if touch:
+        item.used = monotonic()
+    return True
+
+
 def _session_sources(controller, item):
     """Resolve the verified source set and scope for this repository session."""
     if item is None:
         files, partial = local_sources(controller.root)
         return files, partial, None, 'Local workspace', 'local', ''
-    require(monotonic() - item.created < 3600, 'Import expired; reconnect.')
+    require(session_is_live(item), 'Import expired; reconnect.')
     archive = item.archive
     if archive is not None:
         return (ms.archive_sources(archive), False, archive,
@@ -325,6 +403,50 @@ def _session_sources(controller, item):
     require(verified is not None, 'Verified source snapshot unavailable. Reconnect.')
     return (dict(verified), True, None, f'{item.repo} @ {item.commit}',
             'source-only', item.commit)
+
+
+_AUDIT_STATUS = {'VERIFIED': 'COMPLETED', 'CANDIDATE': 'COMPLETED',
+                 'REPORTED': 'COMPLETED', 'NO_PATCH': 'COMPLETED',
+                 'BLOCKED': 'INCONCLUSIVE', 'FAILED': 'FAILED'}
+
+
+def _open_audit(store):
+    """Open a fresh audit session for this project.
+
+    A task that ends without closing its session - a provider failure, a
+    declined diff, a crash or the server being stopped - leaves one row in
+    CREATED, and the unique active-session index then refuses every later
+    start_session for the same project. That surfaced as a permanent
+    "audit history could not be opened" block that no folder permission
+    could explain. The dashboard serialises tasks behind one busy lock, so
+    no other writer can still hold that session: close it as INTERRUPTED
+    first, which is exactly what recover_interrupted is for.
+    """
+    store.migrate()
+    try:
+        stale = list(store.list_sessions(status='CREATED'))
+    except Exception:
+        # Reading the index is only how the stale session is found. If that
+        # read fails for a real reason, start_session fails the same way
+        # below and reports it, so nothing is hidden here.
+        stale = []
+    for session in stale:
+        store.recover_interrupted(session.session_id)
+    return store.start_session()
+
+
+def _close_audit(store, sid, state):
+    """Close this task's audit session so the next task can open its own.
+
+    Best effort: a finished task is never turned into a failure because the
+    closing row could not be written. The next run clears it either way.
+    """
+    if sid is None:
+        return
+    try:
+        store.finish_session(sid, _AUDIT_STATUS.get(state, 'INCONCLUSIVE'))
+    except Exception:
+        pass
 
 
 def run_task(controller, item, task, prompt, number, guard, confirm, emit,
@@ -405,15 +527,39 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
             if not confirm(_consent(automatic) + json.dumps(
                     payload, ensure_ascii=False, indent=2)):
                 refuse('AI request declined.', 'APPROVAL_DECLINED')
+            # One approval, one budget window. The guard is built once when
+            # the server starts, so its call/token/spend/time limits have to
+            # be refilled per approved task or only the first task of a run
+            # can send anything.
+            begin = getattr(guard, 'begin_task', None)
+            if begin is not None:
+                begin()
             store = controller.store
-            store.migrate()
-            audit['sid'] = store.start_session()
+            try:
+                audit['sid'] = _open_audit(store)
+            except Exception as exc:
+                raise TaskError(
+                    'Local audit history could not be opened, so no paid request '
+                    'was sent (' + type(exc).__name__ + '). Check the private '
+                    'application folder and its permissions.',
+                    stop=dict(code='AUDIT_UNAVAILABLE', state='BLOCKED',
+                              reason='Local audit history could not be opened.',
+                              remediation='Check %LOCALAPPDATA%\\CodeGuardAI '
+                                          'permissions, then retry.',
+                              retryable=True)) from None
         elif not automatic:
             if not confirm('Retry once with validation feedback? Additional AI '
                            'charges may apply.\n' + json.dumps(
                                payload, ensure_ascii=False, indent=2)):
                 refuse('Retry declined. No changes made.', 'APPROVAL_DECLINED')
-        return guard.repository_task(payload, audit=(controller.store, audit['sid']))
+        try:
+            return guard.repository_task(payload, audit=(controller.store, audit['sid']))
+        except TaskError:
+            raise
+        except Exception as exc:
+            # Never surface a bare traceback as "Task interrupted"; name the
+            # failure so the blocked state can say what to do about it.
+            return None, 'provider call raised ' + type(exc).__name__
 
     def validate(task_, source, packet, proposal):
         return validate_changes(task_, source, packet, proposal, occupied_for(proposal))
@@ -448,7 +594,8 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
         verify=verify if automatic else None,
         approve_stage=approve_stage, precheck=precheck, emit=emit,
         static_scan=static_scan, security_scan=security_findings,
-        render_diff=render_diff, retries=1, runtime_retries=1 if automatic else 0)
+        render_diff=render_diff, redact=privacy_text,
+        retries=1, runtime_retries=1 if automatic else 0)
 
     # Offline deterministic correction: with no description and no issue, offer
     # the first verified static rule fix rather than a paid request.
@@ -460,7 +607,12 @@ def run_task(controller, item, task, prompt, number, guard, confirm, emit,
 
     workflow = Workflow(session, caps, project_root=controller.root,
                         memory_directory=getattr(controller.store, 'directory', None))
-    result = workflow.run(task, prompt, issue=issue, automatic=automatic)
+    try:
+        result = workflow.run(task, prompt, issue=issue, automatic=automatic)
+    except BaseException:
+        _close_audit(controller.store, audit['sid'], 'FAILED')
+        raise
+    _close_audit(controller.store, audit['sid'], result.state)
     return _project(result, target, issue, partial, archive, audit['sid'])
 
 
@@ -532,6 +684,7 @@ def _project(result, target, issue, partial, archive, sid):
         'issue': ({'number': issue['number'], 'title': privacy_text(issue['title']),
                    'state': issue['state']} if issue else None),
         'coverage': result.coverage, 'findings': result.findings,
+        'truncation': result.truncation,
         'partial': partial, 'summary': result.summary,
         'status': _legacy_status(result),
         'state': result.state, 'timeline': result.timeline,
@@ -571,6 +724,7 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
         if ws.headers.get('host')!=host or ws.headers.get('origin')!=origin:
             await ws.close();return
         await ws.accept()
+        held=False
         try:
             req=await asyncio.wait_for(ws.receive_json(),10)
             require(type(req) is dict and set(req) in ({'token','workspace','task','prompt','issue'},{'token','workspace','task','prompt','issue','automatic'}),'Invalid task request.')
@@ -579,6 +733,10 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
             item=registry.get(req['workspace']) if req['workspace'] else None
             require(not req['workspace'] or item is not None,'Import expired; reconnect.')
             require(busy.acquire(blocking=False),'Dashboard busy. Try again.')
+            # Held from here. If anything below fails before process() takes
+            # over the release, the outer finally hands it back - a leaked
+            # lock would answer every later task with "Dashboard busy".
+            held=True
             loop=asyncio.get_running_loop()
             async def review(text):
                 ticket=secrets.token_urlsafe(24)
@@ -594,13 +752,15 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
                                     lambda text:wait(review(text),91) is True,
                                     lambda text:wait(ws.send_json({'progress':text}),4),automatic=req.get('automatic',False))
                 finally:busy.release()
+            held=False
             result=await asyncio.shield(asyncio.to_thread(process))
             await ws.send_json({'result':result})
         except Exception as e:
             try:
                 frame={'error':str(e) if isinstance(e,TaskError) else
-                       'Task interrupted. Check source access, GitHub availability '
-                       'and local history.'}
+                       'Task stopped on an unexpected ' + type(e).__name__ +
+                       '. No repository files were changed. Check source access, '
+                       'GitHub availability and local history.'}
                 stop=getattr(e,'stop',None)
                 if stop:frame['stop']=stop
                 timeline=getattr(e,'timeline',None)
@@ -608,5 +768,8 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
                 await ws.send_json(frame)
             except Exception:pass
         finally:
+            if held:
+                try:busy.release()
+                except Exception:pass
             try:await ws.close()
             except Exception:pass

@@ -17,18 +17,22 @@ def _bounded(send, settings, body, deadline):
         try:
             if monotonic() >= deadline:
                 raise TimeoutError
-            queue.put((None, send(settings, body, deadline)))
+            queue.put((None, send(settings, body, deadline), ""))
         except TimeoutError:
-            queue.put(("timeout", None))
-        except Exception:
-            queue.put(("unavailable", None))
+            queue.put(("timeout", None, "the request ran past its deadline"))
+        except Exception as exc:
+            # Keep the cause. Reaching the UI as a bare "unavailable" made a
+            # bad key, a bad model name and no network look identical.
+            detail = str(exc).strip() or type(exc).__name__
+            queue.put(("unavailable", None, detail[:160]))
 
     Thread(target=worker, daemon=True).start()
     try:
         result = queue.get(timeout=max(0, deadline - monotonic()))
     except Empty:
-        return "timeout", None
-    return result if monotonic() < deadline else ("timeout", None)
+        return "timeout", None, "no response before the deadline"
+    return result if monotonic() < deadline else (
+        "timeout", None, "a response arrived after the deadline")
 
 
 class Planner:
@@ -40,6 +44,23 @@ class Planner:
         self._end = monotonic() + self._settings.session_seconds
         self._calls = self._tokens = self._cost = 0
         self._closed = False
+        self._detail = ""
+
+    def begin_task(self):
+        """Open a fresh budget window for one newly approved task.
+
+        Settings bound ONE approved task: its calls, tokens, spend and wall
+        clock. The dashboard builds a single Planner when the server starts
+        and reuses it for every task, so without this the ceilings are spent
+        once and never refilled - the second task of a server run, or any
+        task started more than session_seconds after launch, is refused as
+        budget_exhausted before a request is sent. Each task is separately
+        approved by the user, so each one gets its own window.
+        """
+        with self._lock:
+            self._end = monotonic() + self._settings.session_seconds
+            self._calls = self._tokens = self._cost = 0
+            self._closed = False
 
     def _price(self, inputs, outputs):
         cfg = self._settings
@@ -240,7 +261,9 @@ class Planner:
                               ensure_ascii=False).encode()
             data, error = self._exchange(body, 2200, audit)
             if error:
-                return None,error
+                # "code: cause" - the dashboard shows the cause, and callers
+                # that branch on the code read everything before the colon.
+                return None, (error + ": " + self._detail if self._detail else error)
             try:
                 choices=data["choices"]
                 if len(choices)!=1 or choices[0]["finish_reason"]!="stop":
@@ -257,9 +280,19 @@ class Planner:
 
     def _exchange(self, body, output, audit):
         cfg = self._settings
+        # cap stays the hard byte-based ceiling the provider's reported input
+        # tokens are checked against after the call: one byte can never be
+        # more than one token, so a larger report means a bill we did not ask
+        # for. The booking below uses a realistic estimate instead, because
+        # charging the budget a token per byte - about four times the truth -
+        # spent a whole task's allowance on its first request and refused the
+        # validation retry as budget_exhausted. Actual usage replaces the
+        # estimate as soon as the provider reports it, so the ceilings in
+        # settings still bound real spend.
         cap = len(body) + 256
-        tokens = cap + output
-        cost = self._price(cap, output)
+        booked = len(body) // 3 + 256
+        tokens = booked + output
+        cost = self._price(booked, output)
         now = monotonic()
         if (self._closed or now >= self._end or self._calls >= cfg.max_calls
                 or self._tokens + tokens > cfg.max_tokens or self._cost + cost > cfg.max_micros):
@@ -268,9 +301,13 @@ class Planner:
         self._tokens += tokens
         self._cost += cost
         self._closed = True  # Unknown billing or audit failure stops this session.
+        self._detail = ""
         try:
-            error, raw = _bounded(self._send, cfg, body, min(self._end, now + cfg.timeout))
+            error, raw, detail = _bounded(self._send, cfg, body,
+                                          min(self._end, now + cfg.timeout))
+            self._detail = detail
         except RuntimeError:
+            self._detail = "the request could not be started"
             return None, "unavailable"
         if error:
             return None, error

@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 
 from codeguard.core.context import canonicalize_root, _is_unsafe_path
 
-DEPTH, ENTRIES, MANIFESTS = 4, 2000, 64
+DEPTH, ENTRIES, MANIFESTS = 8, 6000, 64
 PER_FILE, TOTAL = 256 * 1024, 2 * 1024 * 1024
 PARSE = {"package.json", "pyproject.toml", "requirements.txt"}
 MARKERS = PARSE | {"Dockerfile", "tsconfig.json", "package-lock.json", "yarn.lock",

@@ -532,6 +532,11 @@ export default function Workflow({
             {result.partial ? " · partial source coverage" : ""}
             {result.criterion ? ` · success criterion: ${result.criterion}` : ""}
           </p>
+          {result.truncation && (
+            <p className="wf-gap" role="status">
+              {result.truncation}
+            </p>
+          )}
           {result.issue && (
             <p className="wf-meta">
               Issue #{result.issue.number} · {result.issue.title} ({result.issue.state})

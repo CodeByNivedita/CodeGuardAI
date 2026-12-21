@@ -118,6 +118,11 @@ def review_only(controller, guard, snippet, confirm, current):
 
 AST_LIMIT = 50000
 
+# Live repository sessions. Each holds its snapshot in memory, so both the
+# count and the combined size are bounded; the durable record in memory.db
+# keeps an evicted session listable and reconnectable.
+SESSIONS, SESSION_BYTES = 6, 180_000_000
+
 
 def scan(files):
     imports, issues, tests = set(), [], []
@@ -418,16 +423,27 @@ def attach(app, key, host, origin, busy, guard, controller=None):
         from dashboard.task_agent import attach_tasks
         attach_tasks(app, key, host, origin, busy, guard, controller, registry)
 
+    def held_bytes(workspace):
+        archive = getattr(workspace, 'archive', None)
+        if archive is not None:
+            return len(archive)
+        return sum(len(v) for v in (getattr(workspace, 'verified_sources', None) or {}).values())
+
     def register(data, archive, expected, sources=None):
         handle = secrets.token_urlsafe(32)
         item = Workspace(data, archive, expected, sources)
-        # Keep more sessions live than V1's four: switching between
-        # repositories is normal in V2, and the durable record in memory keeps
-        # the rest listable after one is evicted.
-        if len(registry) >= 8:
-            registry.pop(next(iter(registry)))
-        item.handle = handle
+        # Switching between repositories is normal in V2, so several sessions
+        # stay live. A session holds its whole snapshot in memory, so the cap
+        # is on total bytes as well as count: evict oldest first until the new
+        # one fits, always keeping it.
         registry[handle] = item
+        item.handle = handle
+        while len(registry) > 1 and (len(registry) > SESSIONS
+                                     or sum(map(held_bytes, registry.values())) > SESSION_BYTES):
+            oldest = next(iter(registry))
+            if oldest == handle:
+                break
+            registry.pop(oldest)
         _record_session(controller, item, handle, guard)
         return dict(data, workspace=handle, report=item.report, cloud=guard is not None)
 
@@ -437,6 +453,7 @@ def attach(app, key, host, origin, busy, guard, controller=None):
             await ws.close()
             return
         await ws.accept()
+        held = False
         try:
             req = await asyncio.wait_for(ws.receive_json(), 10)
             if (not isinstance(req, dict) or set(req) != {'token','workspace','action','select'}
@@ -446,6 +463,9 @@ def attach(app, key, host, origin, busy, guard, controller=None):
                 await ws.close(code=1008)
                 return
             check(busy.acquire(blocking=False), 'Dashboard busy. Try again.')
+            # Held from here; the outer finally hands it back if process()
+            # never takes over, so one failure cannot wedge the dashboard.
+            held = True
             loop = asyncio.get_running_loop()
 
             async def review(text):
@@ -464,13 +484,15 @@ def attach(app, key, host, origin, busy, guard, controller=None):
 
             def process():
                 try:
+                    from dashboard.task_agent import session_is_live
                     item = registry.get(req['workspace'])
-                    check(item and monotonic() - item.created < 3600, 'Import expired. Reconnect.')
+                    check(session_is_live(item), 'Import expired. Reconnect.')
                     return item.run(req['action'], req['select'], guard,
                                     lambda text: wait(review(text), 91) is True,
                                     lambda msg: wait(ws.send_json(dict(progress=str(msg))), 4))
                 finally:
                     busy.release()
+            held = False
             result = await asyncio.shield(asyncio.to_thread(process))
             await ws.send_json(dict(result=result))
         except Exception as exc:
@@ -480,6 +502,11 @@ def attach(app, key, host, origin, busy, guard, controller=None):
             except Exception:
                 return
         finally:
+            if held:
+                try:
+                    busy.release()
+                except Exception:
+                    pass
             try:
                 await ws.close()
             except Exception:

@@ -40,6 +40,25 @@ def fetch(repo, commit, item, deadline):
         return None
 
 
+def limit_reason(dropped, listing_truncated):
+    """One sentence naming the limit that truncated this snapshot, if any."""
+    if dropped.get('over_count'):
+        return ('%d more files were not read because the source snapshot reads at '
+                'most %d files. Select a folder inside the repository to focus it.'
+                % (dropped['over_count'], FILES))
+    if dropped.get('over_total'):
+        return ('%d more files were not read because the source snapshot holds at '
+                'most %d MB. Select a folder inside the repository to focus it.'
+                % (dropped['over_total'], TOTAL // (1024 * 1024)))
+    if dropped.get('over_file'):
+        return ('%d file(s) were skipped for exceeding the %d KB per-file limit.'
+                % (dropped['over_file'], EACH // 1024))
+    if listing_truncated:
+        return ('The repository listing was truncated by GitHub, so some paths were '
+                'never offered. Select a folder inside the repository.')
+    return ''
+
+
 def import_python(url, branch, commit, folder, register, *, multi=False):
     meta = preview(url, branch)
     if meta['commit'] != commit:
@@ -53,15 +72,27 @@ def import_python(url, branch, commit, folder, register, *, multi=False):
     candidates = [i for i in meta['entries'] if i['type']=='blob' and supported(i['path'])
                   and (not folder or i['path'].startswith(folder+'/'))]
     chosen, used, seen = [], 0, set()
+    # Count why each candidate was dropped, so a truncated snapshot can say
+    # which limit it hit instead of silently returning a partial repository.
+    dropped = dict(ineligible=0, duplicate=0, over_total=0, over_file=0, over_count=0)
     for item in candidates:
         key = item['path'].casefold()
-        if not eligible(item) or key in seen or used + item['size'] > TOTAL:
+        if len(chosen) >= FILES:
+            dropped['over_count'] += 1
+            continue
+        if key in seen:
+            dropped['duplicate'] += 1
+            continue
+        if not eligible(item):
+            dropped['over_file' if (type(item.get('size')) is int
+                                    and item['size'] > EACH) else 'ineligible'] += 1
+            continue
+        if used + item['size'] > TOTAL:
+            dropped['over_total'] += 1
             continue
         seen.add(key)
         used += item['size']
         chosen.append(item)
-        if len(chosen) >= FILES:
-            break
     if not chosen:
         raise ValueError('No selectable sources')
     deadline = monotonic()+90
@@ -70,7 +101,11 @@ def import_python(url, branch, commit, folder, register, *, multi=False):
         files = {i['path']:data for i,data in zip(chosen,results) if data is not None}
     if not files:
         raise ValueError('No verified downloads')
-    root = Path(tempfile.mkdtemp(prefix='codeguard-view-'))
+    try:
+        root = Path(tempfile.mkdtemp(prefix='codeguard-view-'))
+    except OSError:
+        # Raised before anything exists to clean up, so report it on its own.
+        raise
     try:
         for name, raw in files.items():
             target = root/name
@@ -82,7 +117,9 @@ def import_python(url, branch, commit, folder, register, *, multi=False):
         result = register(info,None,{k:v for k,v in files.items() if k.endswith('.py')}, sources=files) if multi else register(info,None,files)
         result['report']['coverage'] = dict(folder=folder or 'All folders',kind='supported source' if multi else 'Python',listed=len(candidates),
             verified=len(files),excluded=len(candidates)-len(chosen),unavailable=len(chosen)-len(files),
-            listing_truncated=meta['truncated'])
+            listing_truncated=meta['truncated'],
+            bytes_used=used, bytes_limit=TOTAL, file_limit=FILES, dropped=dropped,
+            limit_hit=limit_reason(dropped, meta['truncated']))
         return result
     except BaseException:
         shutil.rmtree(root,ignore_errors=True)
