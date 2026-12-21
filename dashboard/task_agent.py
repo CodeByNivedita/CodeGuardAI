@@ -177,12 +177,46 @@ def test_path(path):
     return (any(x.lower() in ('test','tests','spec','specs','__tests__') for x in parts[:-1])
             or name.startswith('test_') or bool(re.search(r'(?:_test\.py|\.(?:test|spec)\.[a-z]+)$',name)))
 
+def _anchor_offsets(text, old, normalized_old, rows):
+    """Narrow a repeated anchor to the occurrence inside the shared window.
+
+    Returns the matching character offsets in `text`: one when the shared
+    source pins the anchor to a single line, otherwise all of them, so the
+    caller still refuses an edit it cannot place.
+    """
+    wanted = set()
+    for row in rows:
+        shared = row['source']
+        at = shared.find(normalized_old)
+        if at < 0 or shared.find(normalized_old, at + 1) >= 0:
+            continue                      # absent, or ambiguous within the window
+        wanted.add(row['line'] + shared.count('\n', 0, at))
+    if not wanted:
+        return [m for m in _all_offsets(text, old)]
+    hits = [off for off in _all_offsets(text, old)
+            if text.count('\n', 0, off) + 1 in wanted]
+    return hits or [m for m in _all_offsets(text, old)]
+
+
+def _all_offsets(text, needle):
+    start = text.find(needle)
+    while start >= 0:
+        yield start
+        start = text.find(needle, start + 1)
+
+
 def validate_changes(task, files, packet, proposal, occupied=None):
     require(type(proposal) is dict and set(proposal)=={'summary','edits'}, 'Unexpected model response.')
     summary, edits = proposal['summary'],proposal['edits']
     require(type(summary) is str and 0<len(summary)<=2400 and type(edits) is list and len(edits)<=6, 'Invalid proposal.')
     changes={}
-    context={row['path']:row for row in packet}
+    # A file large enough to be split is shared as SEVERAL rows, so keep them
+    # all. Keying by path kept only the last one, and an anchor the model took
+    # from any earlier chunk was rejected as "not present in shared source" -
+    # which is most real repositories, on every task that edits a big file.
+    context={}
+    for row in packet:
+        context.setdefault(row['path'], []).append(row)
     for edit in edits:
         require(type(edit) is dict and set(edit) in ({'path','old','new'},{'path','start_line','end_line','new'}), 'Invalid edit shape.')
         path,new=edit['path'],edit['new']
@@ -191,10 +225,16 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         if numbered:
             require(path in context and path in files and ms.editable(path) and task!='tests',
                     'Line edit path is not a shared editable source.')
-            row=context[path]; first,last=edit['start_line'],edit['end_line']
-            base=row['line']; shared=row['source'].split('\n')
-            require(type(first) is int and type(last) is int and base<=first<=last<base+len(shared),
+            first,last=edit['start_line'],edit['end_line']
+            require(type(first) is int and type(last) is int,
                     'Line edit is outside displayed source range.')
+            window=None
+            for row in context[path]:
+                base=row['line']; lines=row['source'].split('\n')
+                if base<=first<=last<base+len(lines):
+                    window=(base,lines); break
+            require(window is not None, 'Line edit is outside displayed source range.')
+            base,shared=window
             actual=files[path].decode('utf-8').splitlines(keepends=True)
             require(last<=len(actual), 'Line edit exceeds file length.')
             selected=actual[first-1:last]
@@ -217,16 +257,31 @@ def validate_changes(task, files, packet, proposal, occupied=None):
             text=before.decode('utf-8')
             normalized_old=old.replace('\r\n','\n')
             if not numbered:
-                shared=context[path]['source']
-                require(normalized_old in shared or
-                        (normalized_old.endswith('\n') and shared.endswith(normalized_old[:-1])),
+                require(any(normalized_old in shared or
+                            (normalized_old.endswith('\n')
+                             and shared.endswith(normalized_old[:-1]))
+                            for shared in (r['source'] for r in context[path])),
                         'Exact old snippet is not present in shared source.')
             if '\r\n' in text: old=normalized_old.replace('\n','\r\n'); new=new.replace('\r\n','\n').replace('\n','\r\n')
             if numbered:
                 after=(''.join(actual[:first-1])+new+''.join(actual[last:])).encode()
             else:
-                require(text.count(old)==1,'Edit anchor missing or ambiguous. Narrow the task and retry.')
-                after=text.replace(old,new,1).encode()
+                offsets=[]
+                start=text.find(old)
+                while start>=0:
+                    offsets.append(start)
+                    start=text.find(old,start+1)
+                require(offsets,'Edit anchor missing or ambiguous. Narrow the task and retry.')
+                if len(offsets)>1:
+                    # The anchor repeats in the file but the model only saw one
+                    # window of it, so the window says which one it meant. Without
+                    # this, any helper whose signature appears twice - common in
+                    # real code - refused every edit the model could write.
+                    offsets=_anchor_offsets(text,old,normalized_old,context[path])
+                    require(len(offsets)==1,
+                            'Edit anchor missing or ambiguous. Narrow the task and retry.')
+                cut=offsets[0]
+                after=(text[:cut]+new+text[cut+len(old):]).encode()
         else:
             require(task in ('feature','tests') and path not in files and
                     (occupied is not None and path.casefold() not in occupied) and
@@ -309,12 +364,35 @@ def _legacy_status(result):
     return 'CANDIDATE STAGED \u2014 RUNTIME TESTS FAILED'
 
 
+IMPORT_IDLE_SECONDS = 3600
+
+
+def session_is_live(item, *, touch=True):
+    """True while an imported session is still usable.
+
+    The window is idle time, not age. It used to run from the moment of
+    import, so a session being worked on steadily still died exactly one
+    hour in - "Import expired" with no way back but re-importing. The
+    archive is pinned to a commit and held in memory, so nothing about it
+    goes stale while it is in use; the window is only there so abandoned
+    sessions can be let go.
+    """
+    if item is None:
+        return False
+    last = getattr(item, 'used', None) or item.created
+    if monotonic() - last >= IMPORT_IDLE_SECONDS:
+        return False
+    if touch:
+        item.used = monotonic()
+    return True
+
+
 def _session_sources(controller, item):
     """Resolve the verified source set and scope for this repository session."""
     if item is None:
         files, partial = local_sources(controller.root)
         return files, partial, None, 'Local workspace', 'local', ''
-    require(monotonic() - item.created < 3600, 'Import expired; reconnect.')
+    require(session_is_live(item), 'Import expired; reconnect.')
     archive = item.archive
     if archive is not None:
         return (ms.archive_sources(archive), False, archive,
@@ -646,6 +724,7 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
         if ws.headers.get('host')!=host or ws.headers.get('origin')!=origin:
             await ws.close();return
         await ws.accept()
+        held=False
         try:
             req=await asyncio.wait_for(ws.receive_json(),10)
             require(type(req) is dict and set(req) in ({'token','workspace','task','prompt','issue'},{'token','workspace','task','prompt','issue','automatic'}),'Invalid task request.')
@@ -654,6 +733,10 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
             item=registry.get(req['workspace']) if req['workspace'] else None
             require(not req['workspace'] or item is not None,'Import expired; reconnect.')
             require(busy.acquire(blocking=False),'Dashboard busy. Try again.')
+            # Held from here. If anything below fails before process() takes
+            # over the release, the outer finally hands it back - a leaked
+            # lock would answer every later task with "Dashboard busy".
+            held=True
             loop=asyncio.get_running_loop()
             async def review(text):
                 ticket=secrets.token_urlsafe(24)
@@ -669,6 +752,7 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
                                     lambda text:wait(review(text),91) is True,
                                     lambda text:wait(ws.send_json({'progress':text}),4),automatic=req.get('automatic',False))
                 finally:busy.release()
+            held=False
             result=await asyncio.shield(asyncio.to_thread(process))
             await ws.send_json({'result':result})
         except Exception as e:
@@ -684,5 +768,8 @@ def attach_tasks(app, key, host, origin, busy, guard, controller, registry):
                 await ws.send_json(frame)
             except Exception:pass
         finally:
+            if held:
+                try:busy.release()
+                except Exception:pass
             try:await ws.close()
             except Exception:pass

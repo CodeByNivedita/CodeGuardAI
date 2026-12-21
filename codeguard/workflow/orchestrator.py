@@ -457,9 +457,11 @@ class Workflow:
                     self.timeline.note("Retry unavailable; keeping the earlier "
                                        "unverified candidate.")
                     return last_good
+                # Errors may arrive as "code: cause"; branch on the code.
+                word = str(error).split(":", 1)[0].strip()
                 # budget_exhausted is a LOCAL limit, never the provider's
                 # answer, so it must not send the user off to check billing.
-                code = ("BUDGET_EXHAUSTED" if error == "budget_exhausted"
+                code = ("BUDGET_EXHAUSTED" if word == "budget_exhausted"
                         else "AI_UNAVAILABLE")
                 return self._halt(code, result=result,
                                   detail=str(error)[:120] if error else "")

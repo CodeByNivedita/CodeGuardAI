@@ -453,6 +453,7 @@ def attach(app, key, host, origin, busy, guard, controller=None):
             await ws.close()
             return
         await ws.accept()
+        held = False
         try:
             req = await asyncio.wait_for(ws.receive_json(), 10)
             if (not isinstance(req, dict) or set(req) != {'token','workspace','action','select'}
@@ -462,6 +463,9 @@ def attach(app, key, host, origin, busy, guard, controller=None):
                 await ws.close(code=1008)
                 return
             check(busy.acquire(blocking=False), 'Dashboard busy. Try again.')
+            # Held from here; the outer finally hands it back if process()
+            # never takes over, so one failure cannot wedge the dashboard.
+            held = True
             loop = asyncio.get_running_loop()
 
             async def review(text):
@@ -480,13 +484,15 @@ def attach(app, key, host, origin, busy, guard, controller=None):
 
             def process():
                 try:
+                    from dashboard.task_agent import session_is_live
                     item = registry.get(req['workspace'])
-                    check(item and monotonic() - item.created < 3600, 'Import expired. Reconnect.')
+                    check(session_is_live(item), 'Import expired. Reconnect.')
                     return item.run(req['action'], req['select'], guard,
                                     lambda text: wait(review(text), 91) is True,
                                     lambda msg: wait(ws.send_json(dict(progress=str(msg))), 4))
                 finally:
                     busy.release()
+            held = False
             result = await asyncio.shield(asyncio.to_thread(process))
             await ws.send_json(dict(result=result))
         except Exception as exc:
@@ -496,6 +502,11 @@ def attach(app, key, host, origin, busy, guard, controller=None):
             except Exception:
                 return
         finally:
+            if held:
+                try:
+                    busy.release()
+                except Exception:
+                    pass
             try:
                 await ws.close()
             except Exception:

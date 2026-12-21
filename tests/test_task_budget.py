@@ -72,7 +72,8 @@ def test_a_failed_call_does_not_latch_the_guard_shut():
 
     guard.begin_task()
     _, error = guard.repository_task(packet(), audit=audit)
-    assert error == 'unavailable'
+    assert error.split(':', 1)[0] == 'unavailable'
+    assert 'provider down' in error, 'the real cause must reach the caller'
 
     guard.begin_task()
     result, error = guard.repository_task(packet(), audit=audit)
@@ -91,3 +92,62 @@ def test_begin_task_refills_every_limit():
     assert (planner._calls, planner._tokens, planner._cost) == (0, 0, 0)
     assert planner._closed is False
     assert planner._end > monotonic()
+
+
+def test_provider_http_status_reaches_the_caller():
+    """401 vs 404 vs 429 must not all read as a bare 'unavailable'."""
+    from http.client import HTTPSConnection
+    from unittest.mock import patch
+    from codeguard.llm import provider
+
+    class Response:
+        status = 401
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n): return b''
+
+    conn = Mock()
+    conn.getresponse.return_value = Response()
+    with patch.dict('os.environ', {'CODEGUARD_LLM_API_KEY': 'sk-test'}), \
+         patch.object(provider, 'HTTPSConnection', Mock(return_value=conn)):
+        guard = CommandGuard(config(), send=provider.complete)
+        guard.begin_task()
+        _, error = guard.repository_task(packet(), audit=(Mock(), 'a' * 32))
+
+    assert error.split(':', 1)[0] == 'unavailable'
+    assert '401' in error, 'the HTTP status must reach the caller: %s' % error
+
+
+def test_missing_api_key_says_so():
+    from unittest.mock import patch
+    from codeguard.llm import provider
+
+    with patch.dict('os.environ', {}, clear=True):
+        guard = CommandGuard(config(), send=provider.complete)
+        guard.begin_task()
+        _, error = guard.repository_task(packet(), audit=(Mock(), 'a' * 32))
+
+    assert 'CODEGUARD_LLM_API_KEY' in error, error
+
+
+def test_a_full_size_request_still_leaves_room_for_the_retry():
+    """One task may propose up to three times; a near-limit payload must not
+    spend the whole token allowance on its first request."""
+    def send(settings, body, deadline):
+        inputs = max(1, len(body) // 4)      # a prompt is never more tokens than bytes
+        return json.dumps(dict(
+            choices=[dict(message=dict(role='assistant',
+                                       content=json.dumps({'summary': 's', 'edits': []})),
+                          finish_reason='stop')],
+            usage=dict(prompt_tokens=inputs, completion_tokens=300,
+                       total_tokens=inputs + 300))).encode()
+
+    big = {'task': 'fix', 'prompt': 'x' * 400,
+           'sources': [{'path': 'a.py', 'source': 'y' * 8600}]}
+    assert 8000 < len(json.dumps(big)) <= 9500, 'payload should sit near the limit'
+
+    guard = CommandGuard(config(), send=send)
+    guard.begin_task()
+    for attempt in (1, 2, 3):
+        _, error = guard.repository_task(big, audit=(Mock(), 'a' * 32))
+        assert error is None, 'attempt %d of one task was refused: %s' % (attempt, error)
