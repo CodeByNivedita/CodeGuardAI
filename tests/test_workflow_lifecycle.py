@@ -491,7 +491,7 @@ def test_stale_index_blocks_editing(session, project, tmp_path):
     ("Edit anchor missing or ambiguous.", "EDIT_ANCHOR_MISSING"),
     ("Line edit is outside displayed source range.", "EDIT_ANCHOR_MISSING"),
     ("Candidate syntax not verified for a.py (parse_error).", "SYNTAX_UNVERIFIED"),
-    ("Protected or duplicate edit path.", "PROTECTED_PATH"),
+    ("Protected edit path.", "PROTECTED_PATH"),
     ("New path is protected, already exists, or cannot be verified.",
      "PROTECTED_PATH"),
     ("Edit path is not a shared editable source.", "EDIT_OUT_OF_SCOPE"),

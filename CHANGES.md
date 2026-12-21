@@ -1,7 +1,7 @@
 # CodeGuard AI — changed files only
 
 Unzip over the root of your checkout (the folder with `codeguard/`, `dashboard/`
-and `tests/`). Only the eight files below are replaced; nothing else is touched.
+and `tests/`). Only the ten files below are replaced; nothing else is touched.
 
 ```powershell
 Expand-Archive CodeGuardAI-changed.zip -DestinationPath . -Force
@@ -15,9 +15,10 @@ not imported by anything.
 ## Verified
 
 ```
-pytest                       2172 passed, 33 skipped
+pytest                       2174 passed, 33 skipped
 6 features x 2 rounds        PySnooper, python-slugify, humanize, local workspace
 10 consecutive Fix Bug runs  python-slugify
+a real two-hunk fix          python-slugify, end to end through run_task()
 blocks in any of the above   0
 ```
 
@@ -110,13 +111,36 @@ The busy lock was handed back inside the worker. If anything failed between
 taking it and starting that worker, it was never released and every later
 task answered "Dashboard busy. Try again." It is now released on every path.
 
+### 10. A second edit to the same file was rejected outright
+`dashboard/task_agent.py`
+
+A real fix often touches two spots in one file — a constant near the top and
+the logic that uses it further down. The validator treated a file's second
+edit as a "duplicate edit path" and blocked the whole proposal, even though
+both hunks were legitimate and did not overlap. This is what stopped the
+`python-slugify` issue #222 run with "Stopped — Protected or duplicate edit
+path."
+
+Several edits to the same file are now merged into one candidate: each one
+is applied on top of the file as the edits before it in the same proposal
+left it, so two honest hunks both land. A second edit still cannot overlap
+the first (it is refused, the same safe "ambiguous" message as any other bad
+anchor, never silently merged wrong), and two edits that both try to create
+the same brand-new file are still refused. Confirmed end to end on
+`python-slugify`: a two-hunk Fix Bug proposal now reaches `CANDIDATE` instead
+of being blocked, with both edits present in the staged file.
+
 ## New tests
 
 * `tests/test_no_blocks.py` — each of the six features run repeatedly, a failed
   task not blocking the next, split files, repeated anchors, retrieval always
-  offering an editable source, and the idle window.
+  offering an editable source, the idle window, two edits landing in one
+  file, and a second new-file creation still being refused.
 * `tests/test_task_budget.py` — per-task budget windows, the in-task retry at
   full payload size, and provider failures carrying their cause.
+* `tests/test_workflow_lifecycle.py` — updated the one stop-code mapping test
+  whose expected message text changed ("Protected edit path.", no other
+  behaviour in that file changed).
 
 ## Not changed
 

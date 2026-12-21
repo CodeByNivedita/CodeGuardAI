@@ -227,6 +227,39 @@ def test_an_anchor_repeated_inside_one_window_is_still_refused():
         t.validate_changes('fix', files, packet, proposal)
 
 
+def test_two_edits_to_one_file_both_land():
+    """A real fix often touches a constant near the top of a file and the
+    logic that uses it further down - two honest hunks, one file. The
+    validator used to reject the second as a 'duplicate edit path' and
+    block the whole proposal; both must now survive, in one diff."""
+    body = 'SEP = "-"\n\n\ndef slug(text):\n    return text.replace(" ", SEP)\n'
+    files = {'core.py': body.encode()}
+    packet = _packet([('core.py', 1, body.rstrip('\n'))])
+    proposal = {'summary': 'fix separator handling',
+                'edits': [{'path': 'core.py', 'old': 'SEP = "-"', 'new': 'SEP = "_"'},
+                          {'path': 'core.py', 'old': 'return text.replace(" ", SEP)',
+                           'new': 'return text.replace(" ", SEP).strip(SEP)'}]}
+
+    _, changes = t.validate_changes('fix', files, packet, proposal)
+
+    before, after = changes['core.py']
+    assert before == files['core.py'], 'the diff must still show the true original'
+    after_text = after.decode()
+    assert 'SEP = "_"' in after_text
+    assert '.strip(SEP)' in after_text
+
+
+def test_a_second_edit_to_a_brand_new_path_is_refused():
+    """Two edits proposing to create the same new file is a contradiction,
+    not a legitimate two-hunk patch, so it is still refused."""
+    proposal = {'summary': 'two creations', 'edits': [
+        {'path': 'new.py', 'old': '', 'new': 'A = 1\n'},
+        {'path': 'new.py', 'old': '', 'new': 'B = 2\n'},
+    ]}
+    with pytest.raises(t.TaskError, match='protected|exists'):
+        t.validate_changes('feature', {}, [], proposal, occupied=set())
+
+
 # --------------------------------------- a change task always gets a source
 
 def _index(files):
