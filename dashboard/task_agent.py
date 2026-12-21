@@ -222,6 +222,12 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         path,new=edit['path'],edit['new']
         require(type(path) is str and type(new) is str and 0<len(new)<=6000,'Edit exceeds limits.')
         numbered='start_line' in edit
+        # A proposal may carry several edits to the same path (one hunk near the
+        # top of a file, another further down). `current` is that path's running
+        # content so far in THIS proposal - the original the first time it is
+        # touched, the previous edit's result after that - so a second edit
+        # lands on top of the first instead of being refused outright.
+        current=changes[path][1] if path in changes else files.get(path)
         if numbered:
             require(path in context and path in files and ms.editable(path) and task!='tests',
                     'Line edit path is not a shared editable source.')
@@ -235,7 +241,7 @@ def validate_changes(task, files, packet, proposal, occupied=None):
                     window=(base,lines); break
             require(window is not None, 'Line edit is outside displayed source range.')
             base,shared=window
-            actual=files[path].decode('utf-8').splitlines(keepends=True)
+            actual=current.decode('utf-8').splitlines(keepends=True)
             require(last<=len(actual), 'Line edit exceeds file length.')
             selected=actual[first-1:last]
             require([line.rstrip('\r\n') for line in selected]==shared[first-base:last-base+1],
@@ -247,13 +253,13 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         else:
             old=edit['old']
             require(type(old) is str and len(old)<=4000,'Invalid edit anchor.')
-        require(ms.allowed(path) and ms.language(path) and '\\' not in path and ':' not in path and path.casefold() not in {p.casefold() for p in changes}, 'Protected or duplicate edit path.')
+        require(ms.allowed(path) and ms.language(path) and '\\' not in path and ':' not in path, 'Protected edit path.')
         require(all(c.isprintable() or c in '\r\n\t' for c in new) and '[withheld by privacy filter]' not in old+new, 'Control characters or redacted content in change.')
         require(task in WRITE_TASKS,'Read-only task cannot edit.')
         if old:
             require(task!='tests' and ms.editable(path) and path in context and path in files,
                     'Edit path is not a shared editable source.')
-            before=files[path]
+            before=current
             text=before.decode('utf-8')
             normalized_old=old.replace('\r\n','\n')
             if not numbered:
@@ -283,7 +289,7 @@ def validate_changes(task, files, packet, proposal, occupied=None):
                 cut=offsets[0]
                 after=(text[:cut]+new+text[cut+len(old):]).encode()
         else:
-            require(task in ('feature','tests') and path not in files and
+            require(task in ('feature','tests') and path not in files and path not in changes and
                     (occupied is not None and path.casefold() not in occupied) and
                     (test_path(path) if task=='tests' else ms.editable(path)),
                     'New path is protected, already exists, or cannot be verified.')
@@ -291,7 +297,9 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         require(before!=after and len(after)<=ms.MAX_FILE,'No change or file size exceeded.')
         state,_=ms.inspect_file(path,after)
         require(state=='parsed',f'Candidate syntax not verified for {path} ({state}). No changes written.')
-        changes[path]=(before,after)
+        # Keep the true original for the diff/no-op check even on a path's
+        # second or third edit in this proposal; only `after` moves forward.
+        changes[path]=(changes[path][0] if path in changes else before, after)
     return summary,changes
 
 def render_diff(changes):
