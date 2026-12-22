@@ -159,7 +159,7 @@ def security_findings(files):
         (r'\b(?:innerHTML\s*=|dangerouslySetInnerHTML\b)', 'HTML injection sink; verify sanitization.'),
         (r'\b(?:verify\s*=\s*False|rejectUnauthorized\s*:\s*false)\b', 'TLS verification may be disabled.'),
         (r'\b(?:pickle\.loads|yaml\.load)\s*\(', 'Potentially unsafe deserialization; inspect data provenance and loader.'),
-        (r'\b(?:password|api[_-]?key|secret|token)\s*[:=]\s*[\x22\x27][^\x22\x27]{8,}', 'Possible embedded credential; value withheld.'),
+        (r'(?:^|[^a-zA-Z0-9])(?:password|api[_-]?key|secret|token)\s*[:=]\s*[\x22\x27][^\x22\x27]{8,}', 'Possible embedded credential; value withheld.'),
     ]
     out = []
     for path,raw in sorted(files.items()):
@@ -229,7 +229,8 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         # lands on top of the first instead of being refused outright.
         current=changes[path][1] if path in changes else files.get(path)
         if numbered:
-            require(path in context and path in files and ms.editable(path) and task!='tests',
+            require(path in context and path in files and
+                    (test_path(path) if task=='tests' else ms.editable(path)),
                     'Line edit path is not a shared editable source.')
             first,last=edit['start_line'],edit['end_line']
             require(type(first) is int and type(last) is int,
@@ -257,7 +258,8 @@ def validate_changes(task, files, packet, proposal, occupied=None):
         require(all(c.isprintable() or c in '\r\n\t' for c in new) and '[withheld by privacy filter]' not in old+new, 'Control characters or redacted content in change.')
         require(task in WRITE_TASKS,'Read-only task cannot edit.')
         if old:
-            require(task!='tests' and ms.editable(path) and path in context and path in files,
+            require(path in context and path in files and
+                    (test_path(path) if task=='tests' else ms.editable(path)),
                     'Edit path is not a shared editable source.')
             before=current
             text=before.decode('utf-8')

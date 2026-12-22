@@ -320,9 +320,20 @@ class Workflow:
                 result.security = self.caps.security_scan(self.session.files)
             self.timeline.enter(lifecycle.REPORTED, "Static audit complete")
             result.state = lifecycle.REPORTED
-            result.summary = ("%d potential risks require review. This is a static "
-                              "heuristic audit, not a completeness claim."
-                              % len(result.security))
+            if result.security:
+                counts = {}
+                for row in result.security:
+                    label = row.get("detail", "Unlabeled risk")
+                    counts[label] = counts.get(label, 0) + 1
+                breakdown = "; ".join(
+                    "%d x %s" % (n, label.rstrip(".")) for label, n in counts.items())
+                result.summary = ("%d potential risk(s) require review - %s. This is a "
+                                  "static heuristic audit, not a completeness claim."
+                                  % (len(result.security), breakdown))
+            else:
+                result.summary = ("No potential risks matched the static heuristic "
+                                  "patterns. This is a static heuristic audit, not a "
+                                  "completeness claim.")
             return self._finish(result, outcome="reported",
                                 evidence_kind="static_only",
                                 lesson="Static risk surface recorded for reuse.")
